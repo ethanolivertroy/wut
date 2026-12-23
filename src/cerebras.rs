@@ -113,6 +113,30 @@ pub const MODELS: &[Model] = &[
         default_reasoning: Some("none"),
         levels: &["none"],
     },
+    Model {
+        id: "opencode:deepseek-v4.1-flash-fast",
+        provider: Provider::OpenCode,
+        name: "DeepSeek V4.1 Flash 1214 Fast (OpenCode)",
+        description: "OpenCode Console · needs OPENCODE_API_KEY",
+        default_reasoning: Some("none"),
+        levels: &["none"],
+    },
+    Model {
+        id: "opencode:deepseek-v4.1-flash-ultra-fast",
+        provider: Provider::OpenCode,
+        name: "DeepSeek V4.1 Flash 1214 Ultra Fast (OpenCode)",
+        description: "OpenCode Console · needs OPENCODE_API_KEY",
+        default_reasoning: Some("none"),
+        levels: &["none"],
+    },
+    Model {
+        id: "opencode:deepseek-v4.1-flash",
+        provider: Provider::OpenCode,
+        name: "DeepSeek V4.1 Flash 1214 (OpenCode)",
+        description: "OpenCode Console · needs OPENCODE_API_KEY",
+        default_reasoning: Some("none"),
+        levels: &["none"],
+    },
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -121,6 +145,7 @@ pub enum Provider {
     Groq,
     AiGateway,
     Tinfoil,
+    OpenCode,
 }
 
 impl Provider {
@@ -130,6 +155,7 @@ impl Provider {
             Self::Groq => "Groq",
             Self::AiGateway => "Vercel AI Gateway",
             Self::Tinfoil => "Tinfoil",
+            Self::OpenCode => "OpenCode",
         }
     }
 
@@ -139,6 +165,7 @@ impl Provider {
             Self::Groq => "groq",
             Self::AiGateway => "ai-gateway",
             Self::Tinfoil => "tinfoil",
+            Self::OpenCode => "opencode",
         }
     }
 
@@ -148,6 +175,7 @@ impl Provider {
             Self::Groq => "wut/groq/credentials",
             Self::AiGateway => "wut/ai-gateway/credentials",
             Self::Tinfoil => "wut/tinfoil/credentials",
+            Self::OpenCode => "wut/opencode/credentials",
         }
     }
 
@@ -157,6 +185,7 @@ impl Provider {
             Self::Groq => "GROQ_API_KEY",
             Self::AiGateway => "AI_GATEWAY_API_KEY",
             Self::Tinfoil => "TINFOIL_API_KEY",
+            Self::OpenCode => "OPENCODE_API_KEY",
         }
     }
 
@@ -166,6 +195,7 @@ impl Provider {
             Self::Groq => "https://api.groq.com/openai/v1",
             Self::AiGateway => "https://ai-gateway.vercel.sh/v1",
             Self::Tinfoil => "http://127.0.0.1:3301/v1",
+            Self::OpenCode => "https://opencode.ai/inference/openai/v1",
         }
     }
 }
@@ -184,6 +214,7 @@ impl Model {
         self.id
             .strip_prefix("groq:")
             .or_else(|| self.id.strip_prefix("tinfoil:"))
+            .or_else(|| self.id.strip_prefix("opencode:"))
             .unwrap_or(self.id)
     }
 
@@ -319,6 +350,12 @@ impl Message {
         }
         if let Some(id) = &self.tool_call_id {
             value["tool_call_id"] = Value::String(id.clone());
+        }
+        if provider == Provider::OpenCode
+            && self.role == Role::Assistant
+            && let Some(reasoning) = &self.reasoning
+        {
+            value["reasoning_content"] = json!(reasoning);
         }
         if matches!(provider, Provider::AiGateway | Provider::Tinfoil)
             && self.role == Role::Assistant
@@ -542,7 +579,10 @@ impl Client {
 
         let stream = EventStream::new(BufReader::new(response.into_reader()));
         let mut outcome = collect_stream(stream, on_delta)?;
-        if !matches!(self.provider, Provider::AiGateway | Provider::Tinfoil) {
+        if !matches!(
+            self.provider,
+            Provider::AiGateway | Provider::Tinfoil | Provider::OpenCode
+        ) {
             outcome.reasoning = None;
         }
         Ok(outcome)
@@ -612,7 +652,7 @@ pub fn request_body(
     if !tools.is_empty() {
         body["tools"] = json!(tools.iter().map(Tool::to_json).collect::<Vec<_>>());
     }
-    if let Some(effort) = effort {
+    if let Some(effort) = effort.filter(|_| provider != Provider::OpenCode) {
         body["reasoning_effort"] = Value::String(effort.to_owned());
     }
     if selected.is_some_and(|model| model.provider == Provider::Groq) {
@@ -1256,12 +1296,29 @@ mod tests {
     }
 
     #[test]
+    fn opencode_flash_uses_console_chat_without_effort_overrides() {
+        let model = super::require_model("opencode:deepseek-v4.1-flash-fast").unwrap();
+        assert_eq!(model.provider, Provider::OpenCode);
+        assert_eq!(
+            model.provider.base_url(),
+            "https://opencode.ai/inference/openai/v1"
+        );
+        assert_eq!(model.provider.env_key(), "OPENCODE_API_KEY");
+        let body = super::request_body(&[], &[], model.id, model.default_reasoning);
+        assert_eq!(body["model"], "deepseek-v4.1-flash-fast");
+        assert_eq!(body["stream"], true);
+        assert!(body.get("reasoning_effort").is_none());
+        assert!(body.get("include_reasoning").is_none());
+    }
+
+    #[test]
     fn environment_keys_take_precedence_without_reading_saved_files() {
         for provider in [
             Provider::Cerebras,
             Provider::Groq,
             Provider::AiGateway,
             Provider::Tinfoil,
+            Provider::OpenCode,
         ] {
             assert_eq!(
                 super::auth_key_from(provider, Some("  environment-key  ".to_owned()), || {

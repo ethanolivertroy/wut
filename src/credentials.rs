@@ -34,6 +34,7 @@ pub fn run(provider: Option<Provider>) -> Result<()> {
                 Provider::Groq,
                 Provider::AiGateway,
                 Provider::Tinfoil,
+                Provider::OpenCode,
             ];
             let items: Vec<_> = providers
                 .iter()
@@ -291,6 +292,7 @@ fn directory(root: &Path, provider: Provider, create: bool) -> Result<Option<Fil
         Provider::AiGateway => &[c"wut", c"ai-gateway"],
         Provider::Groq => &[c"wut", c"groq"],
         Provider::Tinfoil => &[c"wut", c"tinfoil"],
+        Provider::OpenCode => &[c"wut", c"opencode"],
     };
     for name in components {
         if create {
@@ -527,6 +529,7 @@ mod tests {
             Provider::Groq,
             Provider::AiGateway,
             Provider::Tinfoil,
+            Provider::OpenCode,
         ] {
             save_at(&root.0, provider, provider.id()).unwrap();
             assert_eq!(
@@ -603,6 +606,7 @@ mod tests {
             Provider::Groq,
             Provider::AiGateway,
             Provider::Tinfoil,
+            Provider::OpenCode,
         ] {
             let root = Root::new();
             save_at(&root.0, provider, "old-key").unwrap();

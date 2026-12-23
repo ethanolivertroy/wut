@@ -1,10 +1,50 @@
 # wut
 
 wut answers questions, recalls commands, and reads your workspace from the
-terminal. It uses Cerebras, Groq, Vercel AI Gateway, or an optional
+terminal. It uses Cerebras, Groq, Vercel AI Gateway, [OpenCode](#opencode), or an optional
 [Tinfoil local proxy](#tinfoil-local-proxy) and cannot edit files or run commands.
 
 https://github.com/user-attachments/assets/2c1c2660-7630-4688-80a2-8beebeacf2c0
+
+## Build the Blood CLI
+
+The [Blood implementation](blood/) builds a standalone `wut` executable. It shares
+config, saved credentials and session files with the Rust build. Both source
+builds support OpenCode. Published v0.0.6 predates these changes.
+
+Install [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19),
+Clang 16+ and the libcurl development headers. On Ubuntu 24.04, install
+`clang libcurl4-openssl-dev librsvg2-2`. On Apple Silicon macOS 15+, use
+Xcode Command Line Tools and optionally `brew install librsvg` for diagrams.
+
+```sh
+cd blood
+blood pkg fetch
+blood build
+./wut --models
+./wut --set-key opencode
+./wut -m opencode:deepseek-v4.1-flash-fast "how do I find the process on port 3000?"
+```
+
+Blood handles the CLI, model protocol, workspace tools, settings, sessions,
+triage and display. The native bindings handle POSIX file and terminal
+operations, libcurl transport, and optional librsvg rasterization. On a
+compatible terminal, Blood's Mermaid layout produces Kitty graphics.
+Unsupported diagrams and missing librsvg fall back to source text.
+
+The Blood build is experimental. It uses a simpler line editor and Markdown
+renderer, rejects workspace symlinks and hard-linked files, and omits the
+release updater. Rebuild from source to update it. Cargo, npm, Homebrew
+and the shell installer continue to ship Rust while we verify platform and
+feature parity. Blood currently targets glibc Linux and Apple Silicon macOS.
+
+Run the offline checks from the `blood` directory after building.
+
+```sh
+blood check
+blood test --release
+WUT_BIN="$PWD/wut" python3 -m unittest discover -s ../tests
+```
 
 ## Install
 
@@ -159,6 +199,23 @@ images.
 
 ## Optional integrations
 
+### OpenCode
+
+Create an [OpenCode Console API key](https://opencode.ai/docs/console/models/).
+Use the hidden prompt or set `OPENCODE_API_KEY` in your environment.
+
+```sh
+wut --set-key opencode
+wut -m opencode:deepseek-v4.1-flash-fast "explain git worktree in one sentence"
+wut --benchmark -m opencode:deepseek-v4.1-flash-fast
+```
+
+Choose **DeepSeek V4.1 Flash 1214 Fast** in `wut --settings` to make it your
+default. OpenCode also offers `opencode:deepseek-v4.1-flash-ultra-fast` and
+`opencode:deepseek-v4.1-flash`. These use Console's OpenAI-compatible chat
+endpoint. wut leaves reasoning controls to OpenCode. The benchmark sends
+three inference requests that can incur usage charges.
+
 ### Tinfoil local proxy
 
 **Unreleased:** this provider requires a build from the current source
@@ -234,6 +291,7 @@ Each provider has a separate credential file:
 | Cerebras | `~/.config/wut/credentials` |
 | Groq | `~/.config/wut/groq/credentials` |
 | Vercel AI Gateway | `~/.config/wut/ai-gateway/credentials` |
+| OpenCode (unreleased) | `~/.config/wut/opencode/credentials` |
 | Tinfoil (unreleased) | `~/.config/wut/tinfoil/credentials` |
 
 If you set `XDG_CONFIG_HOME`, wut uses it in place of `~/.config`. Saving writes

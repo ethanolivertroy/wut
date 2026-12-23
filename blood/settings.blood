@@ -1,0 +1,197 @@
+namespace wut
+
+pub fn quote(s: str) -> str { std.json.encode(s) }
+
+pub fn config_root() -> str needs { std.sys.Env } fails { Problem } {
+    let base = env("XDG_CONFIG_HOME")
+    if !base.is_empty() { return "$base/wut" }
+    let home = env("HOME")
+    if home.is_empty() { fail problem("set HOME or XDG_CONFIG_HOME") }
+    "$home/.config/wut"
+}
+
+pub fn key_path(p: Provider) -> str needs { std.sys.Env } fails { Problem } {
+    let root = config_root()?
+    if p.id == "cerebras" { "$root/credentials" } else { "$root/${p.id}/credentials" }
+}
+
+pub fn valid_key(s: str) -> bool {
+    if s.is_empty() || s.len() > 4096 { return false }
+    for c in s.chars() {
+        if c < 33 || c > 126 { return false }
+    }
+    true
+}
+
+pub fn auth(p: Provider) -> str needs { Native, std.sys.Env } fails { Problem } {
+    let key = env(p.key).trim()
+    if key.is_empty() { key = load(key_path(p)?, 1, 4098)?.trim() }
+    if key.is_empty() { fail problem("no ${p.name} API key, set ${p.key} or run 'wut --set-key ${p.id}'") }
+    if !valid_key(key) { fail problem("invalid ${p.name} API key") }
+    move key
+}
+
+pub fn choose(title: str, items: Vec<str>, deletable: bool = false) -> u64 needs { Native } fails { Problem } {
+    if items.is_empty() || Native.tty(0) == 0 || Native.tty(2) == 0 || Native.raw(1) != 0 {
+        fail problem("a terminal is required")
+    }
+    defer { let _ = Native.raw(0) }
+    let at: u64 = 0
+    err("$title\n")
+    while true {
+        err("\r\u{1b}[2K↑ ↓  ${at + 1}/${items.len()}  ${clean(items[at])}  (Enter to select, Esc to cancel)")
+        let b = Native.byte(-1)
+        if b == 13 || b == 10 { err("\n"); return at }
+        if b == 100 && deletable { err("\n"); return items.len() + 1 + at }
+        if b == 27 && Native.byte(80) == 91 {
+            let arrow = Native.byte(80)
+            if arrow == 66 { at = (at + 1) % items.len() }
+            if arrow == 65 { at = (at + items.len() - 1) % items.len() }
+        } else if b < 0 || b == 27 || b == 3 || b == 4 || b == 113 {
+            break
+        }
+    }
+    err("\n")
+    items.len()
+}
+
+priv fn hidden(p: Provider) -> str needs { Native } fails { Problem } {
+    if Native.tty(0) == 0 || Native.tty(2) == 0 || Native.raw(1) != 0 { fail problem("key setup requires a terminal") }
+    defer {
+        err("\u{1b}[?2004l\n")
+        let _ = Native.raw(0)
+    }
+    err("\u{1b}[?2004h${p.name} API key (input hidden): ")
+    let buf = Vec.new<u8>()
+    let paste = false
+    let invalid = false
+    while true {
+        let c = Native.byte(-1)
+        if c < 0 || c == 3 || c == 4 { return "" }
+        if c == 27 {
+            if Native.byte(80) != 91 || Native.byte(80) != 50 || Native.byte(80) != 48 { return "" }
+            let code = Native.byte(80)
+            if Native.byte(80) != 126 { return "" }
+            if code == 48 && !paste { paste = true; continue }
+            if code != 49 || !paste { return "" }
+            paste = false
+            if !buf.is_empty() && buf[buf.len()-1] == 10 { let _ = buf.pop() ?? 0 }
+            if !buf.is_empty() && buf[buf.len()-1] == 13 { let _ = buf.pop() ?? 0 }
+            continue
+        }
+        if !paste && (c == 13 || c == 10) { break }
+        if !paste && (c == 127 || c == 8) { let _ = buf.pop() ?? 0; continue }
+        if buf.len() >= 4098 { invalid = true } else { buf.push(c.to_u8()) }
+    }
+    let s = std.text.from_utf8(buf) ?? ""
+    if invalid || !valid_key(s) { fail problem("enter one nonempty API key without whitespace") }
+    move s
+}
+
+pub fn setup(id: str) needs { Native, std.sys.Env } fails { Problem } {
+    let name = id.clone()
+    if name.is_empty() {
+        let choices: Vec<str> = ["cerebras", "groq", "ai-gateway", "tinfoil", "opencode"]
+        let i = choose("Choose a provider", choices)?
+        if i >= choices.len() { return }
+        name = choices[i].clone()
+    }
+    let p = provider(name)?
+    let key = hidden(p)?
+    if key.is_empty() { return }
+    save(key_path(p)?, key, 1)?
+    err("Saved ${p.name} API key with private file permissions.\n")
+    if !env(p.key).is_empty() { err("${p.key} is set and takes precedence\n") }
+}
+
+pub struct Config {
+    model: str = "gpt-oss-120b"
+    reasoning: str = ""
+    color: str = "default"
+    instructions: str = "concise"
+    custom: str = ""
+}
+
+priv fn config_path() -> str needs { std.sys.Env } fails { Problem } {
+    let file = env("WUT_CONFIG")
+    if !file.is_empty() { return move file }
+    "${config_root()?}/config.json"
+}
+
+pub fn config() -> Config needs { Native, std.sys.Env } fails { Problem } {
+    let text = load(config_path()?, 0, 1048576)?
+    if text.is_empty() { return Config {} }
+    let c = std.json.Cursor.new(text)
+    let doc = std.json.Cursor.new(text)
+    if (try doc.skip_value()).is_err() || !doc.at_end() { fail problem("could not parse config") }
+    if (c.u64_or("version", 0) ?? 0) != 4 { fail problem("config version is not supported") }
+    let .Ok(model) = try c.opt_str("model") else { fail problem("invalid config model") }
+    let .Ok(reasoning) = try c.opt_str("reasoning") else { fail problem("invalid config reasoning") }
+    let color = c.str_or("response_color", "") ?? ""
+    if !colors().contains(color) { fail problem("invalid response_color") }
+    let cfg = Config {
+        model: model ?? "gpt-oss-120b"
+        reasoning: reasoning ?? ""
+        color: color.clone()
+        instructions: c.str_or("instructions", "concise") ?? "agent_default"
+    }
+    if (try c.field("instructions")) is .Ok(ins) {
+        cfg.custom = ins.str_or("custom", "") ?? ""
+    }
+    if cfg.instructions != "concise" && cfg.instructions != "agent_default" { fail problem("invalid answer instructions") }
+    if cfg.model == "gemma-4-31b" {
+        cfg.model = "gpt-oss-120b"
+        if cfg.reasoning == "none" { cfg.reasoning = "low" }
+    }
+    move cfg
+}
+
+pub fn settings(mut cfg: Config) needs { Native, std.sys.Env } fails { Problem } {
+    while true {
+        let m = select(cfg.model, cfg.reasoning)?
+        let choice = choose("Defaults and answer instructions", ["Model · ${m.id}", "Reasoning · ${m.effort}", "Color · ${cfg.color}", "Instructions", "API key · ${m.provider}"])?
+        if choice == 5 { return }
+        if choice == 4 { setup(m.provider)?; continue }
+        let items = Vec.new<str>()
+        if choice == 0 {
+            for item in models() { items.push(item.id.clone()) }
+        } else if choice == 1 {
+            items = m.levels.split(" ")
+            items.push("auto")
+        } else if choice == 2 {
+            items = colors()
+        } else {
+            items = ["concise", "agent_default", "custom"]
+        }
+        let i = choose("Choose a value", items)?
+        if i == items.len() { continue }
+        if choice == 0 { cfg.model = items[i].clone(); cfg.reasoning = select(cfg.model, "")?.effort }
+        if choice == 1 { cfg.reasoning = items[i].clone() }
+        if choice == 2 { cfg.color = items[i].clone() }
+        if choice == 3 {
+            if items[i] == "custom" {
+                err("Custom instructions: ")
+                let line = read_line()
+                if line.is_empty() { continue }
+                cfg.custom = move line
+            } else {
+                cfg.custom = ""
+                cfg.instructions = items[i].clone()
+            }
+        }
+        let instructions = if cfg.custom.is_empty() { quote(cfg.instructions) } else { "{\"custom\":${quote(cfg.custom)}}" }
+        let data = "{\"version\":4,\"model\":${quote(cfg.model)},\"reasoning\":${quote(select(cfg.model, cfg.reasoning)?.effort)},\"response_color\":${quote(cfg.color)},\"instructions\":$instructions}"
+        if data.len() > 1048576 { fail problem("config exceeds 1048576 bytes") }
+        save(config_path()?, data, 0)?
+    }
+}
+
+pub fn read_line() -> str needs { Native } {
+    let b = Vec.new<u8>()
+    while b.len() < 262144 {
+        let c = Native.byte(-1)
+        if c < 0 || c == 10 || c == 13 { break }
+        b.push(c.to_u8())
+    }
+    (std.text.from_utf8(b) ?? "").trim()
+}

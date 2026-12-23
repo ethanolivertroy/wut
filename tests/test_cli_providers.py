@@ -51,6 +51,8 @@ class ProviderCliTests(unittest.TestCase):
         self.assertIn("tinfoil:gpt-oss-120b", result.stdout)
         self.assertIn("tinfoil:gemma4-31b", result.stdout)
         self.assertIn("TINFOIL_API_KEY", result.stdout)
+        self.assertIn("opencode:deepseek-v4.1-flash-fast", result.stdout)
+        self.assertIn("OPENCODE_API_KEY", result.stdout)
         self.assertNotIn("gemma-4-31b", result.stdout)
 
     def proxy(self, responses):
@@ -134,6 +136,74 @@ class ProviderCliTests(unittest.TestCase):
         self.assertEqual(requests[2][2]["model"], "gpt-oss-120b")
         self.assertEqual(requests[2][1], "Bearer fake-tinfoil-secret")
         self.assertEqual(requests[2][2]["messages"][-2]["reasoning"], "private final reasoning")
+
+    def test_tool_reads_are_confined_and_disable_later_search(self):
+        def call(index, name, **args):
+            return {"index": index, "id": str(index), "function": {
+                "name": name, "arguments": json.dumps(args),
+            }}
+
+        requests = self.proxy([
+            self.sse({"tool_calls": [
+                call(0, "read", path="note.txt"),
+                call(1, "grep", pattern="n[e]+dle", glob="*.txt"),
+                call(2, "find", pattern="*.txt"),
+                call(3, "read", path="link.txt"),
+                call(4, "read", path=".env"),
+                call(5, "web_search", query="should be blocked"),
+            ]}),
+            self.sse({"content": "Done."}),
+        ])
+        self.environment.update(TINFOIL_API_KEY="fixture", EXA_API_KEY="fake")
+        root = Path(self.temporary.name)
+        workspace = root / "example"
+        workspace.mkdir()
+        (workspace / "note.txt").write_text("needle")
+        (workspace / ".env").write_text("private-fixture")
+        (root / "outside").write_text("private-fixture")
+        (workspace / "link.txt").symlink_to(root / "outside")
+        result = subprocess.run(
+            [str(BINARY), "-m", "tinfoil:gpt-oss-120b", "check this project"],
+            cwd=workspace, env=self.environment, capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(requests), 2)
+        results = [m["content"] for m in requests[1][2]["messages"] if m["role"] == "tool"]
+        self.assertEqual(len(results), 6)
+        self.assertIn("needle", results[0])
+        self.assertIn("note.txt:1:needle", results[1])
+        self.assertIn("note.txt", results[2])
+        self.assertNotIn("private-fixture", str(requests))
+        self.assertIn("web_search is unavailable", results[5])
+
+    def test_piped_context_and_reasoning_are_not_kept_on_disk(self):
+        requests = self.proxy([
+            self.sse({"reasoning": "piped-fixture"}, {"content": "OK"}),
+            self.sse({"content": "Continued"}),
+        ])
+        self.environment["TINFOIL_API_KEY"] = "fixture"
+        result = subprocess.run(
+            [str(BINARY), "--model", "tinfoil:gpt-oss-120b", "summarize"],
+            input="piped-fixture", text=True, capture_output=True, env=self.environment, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("piped-fixture", requests[0][2]["messages"][-1]["content"])
+        result = self.run_cli("-c", "next")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("piped-fixture", str(requests[1]))
+        self.assertIn("piped input", str(requests[1]))
+
+    def test_invalid_repair_is_withheld_and_does_not_create_history(self):
+        requests = self.proxy([
+            self.sse({"content": "bad draft"}),
+            self.sse({"content": '{"result":1,"extra":2}'}),
+        ])
+        self.environment["TINFOIL_API_KEY"] = "fixture"
+        result = self.run_cli("-m", "tinfoil:gpt-oss-120b", "Return only JSON: one")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(len(requests), 2)
+        self.assertIn("no saved session", self.run_cli("-c", "hello").stderr)
 
     def test_tinfoil_json_repair_uses_schema_without_tools(self):
         requests = self.proxy([
@@ -219,6 +289,21 @@ class ProviderCliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn(key, result.stderr)
             self.assertNotIn("fake-tinfoil-secret", result.stdout + result.stderr)
+
+    def test_opencode_uses_only_its_own_credentials(self):
+        for name in ("AI_GATEWAY", "CEREBRAS", "GROQ", "TINFOIL"):
+            self.environment[name + "_API_KEY"] = "fake-other-key"
+        result = self.run_cli("--model", "opencode:deepseek-v4.1-flash-fast", "hello")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("OPENCODE_API_KEY", result.stderr)
+        self.assertIn("--set-key opencode", result.stderr)
+        self.assertNotIn("fake-other-key", result.stdout + result.stderr)
+        self.environment = {k: v for k, v in self.environment.items() if not k.endswith("API_KEY")}
+        self.environment["OPENCODE_API_KEY"] = "fake-opencode-key"
+        result = self.run_cli("--model", "deepseek/deepseek-v4.1-flash-1017-fast", "hello")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("AI_GATEWAY_API_KEY", result.stderr)
+        self.assertNotIn("fake-opencode-key", result.stdout + result.stderr)
 
     def test_a_cerebras_key_is_never_used_for_groq(self):
         self.environment["CEREBRAS_API_KEY"] = "fake-cerebras-secret"

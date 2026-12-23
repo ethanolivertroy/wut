@@ -1,0 +1,189 @@
+namespace wut
+
+pub fn images() -> bool needs { Native, std.sys.Env } {
+    if Native.tty(1) == 0 || env("WUT_IMAGES") == "0" { return false }
+    let program = env("TERM_PROGRAM")
+    env("WUT_IMAGES") == "1" || !env("KITTY_WINDOW_ID").is_empty() || program == "rex" || program == "ghostty" || program == "WezTerm"
+}
+
+pub fn diagram(source: str) -> str needs { Native } {
+    if source.len() > 32768 { return "" }
+    let style = mermaid.Style.dark()
+    let .Ok(graph) = try mermaid.parse(source) else { return "" }
+    let .Ok(scene) = try mermaid.layout(graph, style) else { return "" }
+    if scene.width < 1.0 || scene.height < 1.0 || scene.width > 4096.0 || scene.height > 4096.0 || scene.width * scene.height > 4194304.0 { return "" }
+    let svg = mermaid.to_svg(scene, style)
+    if svg.contains("<image") || svg.contains("href=") || svg.contains("<!ENTITY") { return "" }
+    let bytes = std.bytes.Bytes.zeroed(16777216)
+    let n = Native.png(svg, mut bytes.slice_mut(0, 16777216))
+    if n <= 0 { return "" }
+    let data = std.enc.base64_str(bytes.view_of()[0..n.to_u64()], .Standard)
+    let cols = std.num.max(1, std.num.min(Native.columns().to_u64(), (scene.width.to_u64() + 7) / 8))
+    let cmd = "a=T,f=100,q=2,c=$cols,"
+    let result = ""
+    let i: u64 = 0
+    while i < data.len() {
+        let end = std.num.min(data.len(), i + 4096)
+        let more = if end < data.len() { "1" } else { "0" }
+        result.push("\u{1b}_G${cmd}m=$more;${data[i..end]}\u{1b}\\")
+        cmd = ""
+        i = end
+    }
+    move result
+}
+
+pub struct Display {
+    terminal: bool
+    graphics: bool
+    color: str
+    pending: str = ""
+    block: str = ""
+    fenced: bool = false
+}
+
+priv fn markdown_line(s: str) -> str {
+    if s.starts_with("#") { return "\u{1b}[1m$s\u{1b}[0m" }
+    let parts = s.split("`")
+    if parts.len() % 2 == 0 { return s.clone() }
+    let result = ""
+    for i in 0..parts.len() {
+        if i % 2 == 1 { result.push("\u{1b}[36m${parts[i]}\u{1b}[0m") }
+        else { result.push(parts[i]) }
+    }
+    move result
+}
+
+priv fn render_line(mut d: Display, line: str) needs { Native } {
+    if !d.block.is_empty() {
+        if line.trim() == "```" {
+            let code = d.block[11..d.block.len()].clone()
+            let image = diagram(code)
+            if image.is_empty() { out("${d.block}$line") } else { out("$image\n") }
+            d.block = ""
+        } else {
+            d.block.push(line)
+        }
+        return
+    }
+    if !d.fenced && d.graphics && line.trim() == "```mermaid" {
+        d.block = "```mermaid\n"
+        return
+    }
+    if line.trim().starts_with("```") {
+        d.fenced = !d.fenced
+        out("\u{1b}[2m$line\u{1b}[0m")
+    } else if d.fenced { out("\u{1b}[36m$line\u{1b}[0m") }
+    else if !d.color.is_empty() { out("${d.color}${markdown_line(line)}\u{1b}[0m") }
+    else { out(markdown_line(line)) }
+}
+
+pub fn display(mut d: Display, text: str, done: bool) needs { Native } {
+    let safe = clean(text)
+    if !d.terminal { out(safe); return }
+    let start: u64 = 0
+    while (try safe.find_from("\n", start)) is .Ok(index) {
+        d.pending.push(safe[start..index+1])
+        let line = std.mem.take(mut d.pending)
+        render_line(mut d, line)
+        start = index + 1
+    }
+    d.pending.push(safe[start..safe.len()])
+    if done {
+        let line = std.mem.take(mut d.pending)
+        render_line(mut d, line)
+        if !d.block.is_empty() { out(d.block) }
+    }
+}
+
+pub fn colors() -> Vec<str> {
+    [
+        "default",
+        "red",
+        "green",
+        "yellow",
+        "blue",
+        "magenta",
+        "cyan",
+        "white",
+        "bright-red",
+        "bright-green",
+        "bright-yellow",
+        "bright-blue",
+        "bright-magenta",
+        "bright-cyan",
+        "orange",
+        "pink",
+        "purple",
+        "teal",
+        "lime",
+        "sky",
+        "catppuccin-rosewater",
+        "catppuccin-flamingo",
+        "catppuccin-pink",
+        "catppuccin-mauve",
+        "catppuccin-red",
+        "catppuccin-maroon",
+        "catppuccin-peach",
+        "catppuccin-yellow",
+        "catppuccin-green",
+        "catppuccin-teal",
+        "catppuccin-sky",
+        "catppuccin-sapphire",
+        "catppuccin-blue",
+        "catppuccin-lavender",
+    ]
+}
+
+pub fn ansi(name: str) -> str {
+    match name {
+        "red" => "\u{1b}[97;41m"
+        "green" => "\u{1b}[97;42m"
+        "yellow" => "\u{1b}[30;43m"
+        "blue" => "\u{1b}[97;44m"
+        "magenta" => "\u{1b}[97;45m"
+        "cyan" => "\u{1b}[30;46m"
+        "white" => "\u{1b}[30;47m"
+        "bright-red" => "\u{1b}[30;101m"
+        "bright-green" => "\u{1b}[30;102m"
+        "bright-yellow" => "\u{1b}[30;103m"
+        "bright-blue" => "\u{1b}[30;104m"
+        "bright-magenta" => "\u{1b}[30;105m"
+        "bright-cyan" => "\u{1b}[30;106m"
+        "orange" => "\u{1b}[30;48;5;208m"
+        "pink" => "\u{1b}[30;48;5;213m"
+        "purple" => "\u{1b}[30;48;5;141m"
+        "teal" => "\u{1b}[30;48;5;43m"
+        "lime" => "\u{1b}[30;48;5;118m"
+        "sky" => "\u{1b}[30;48;5;117m"
+        "catppuccin-rosewater" => "\u{1b}[30;48;2;245;224;220m"
+        "catppuccin-flamingo" => "\u{1b}[30;48;2;242;205;205m"
+        "catppuccin-pink" => "\u{1b}[30;48;2;245;194;231m"
+        "catppuccin-mauve" => "\u{1b}[30;48;2;203;166;247m"
+        "catppuccin-red" => "\u{1b}[30;48;2;243;139;168m"
+        "catppuccin-maroon" => "\u{1b}[30;48;2;235;160;172m"
+        "catppuccin-peach" => "\u{1b}[30;48;2;250;179;135m"
+        "catppuccin-yellow" => "\u{1b}[30;48;2;249;226;175m"
+        "catppuccin-green" => "\u{1b}[30;48;2;166;227;161m"
+        "catppuccin-teal" => "\u{1b}[30;48;2;148;226;213m"
+        "catppuccin-sky" => "\u{1b}[30;48;2;137;220;235m"
+        "catppuccin-sapphire" => "\u{1b}[30;48;2;116;199;236m"
+        "catppuccin-blue" => "\u{1b}[30;48;2;137;180;250m"
+        "catppuccin-lavender" => "\u{1b}[30;48;2;180;190;254m"
+        _ => ""
+    }
+}
+
+// JSON permits literal C1 characters in strings. Escape them without
+// changing the value or round-tripping arbitrary numbers through floats.
+pub fn terminal_json(s: str) -> str {
+    let output = Vec.new<u8>()
+    for ch in s.chars() {
+        if ch >= 127 && ch < 160 {
+            output.push_str("\\u")
+            output.push_hex(ch.to_u64(), 4, .Lower)
+        } else if ch != 13 {
+            let _ = output.push_scalar(ch)
+        }
+    }
+    std.text.from_utf8(output) ?? ""
+}

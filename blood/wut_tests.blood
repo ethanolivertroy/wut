@@ -1,0 +1,107 @@
+namespace wut
+
+test "OpenCode Flash 1214 Fast uses the Console chat protocol" {
+    let m = select("opencode:deepseek-v4.1-flash-fast", "")?
+    let p = provider(m.provider)?
+    assert p.key == "OPENCODE_API_KEY"
+    provide { std.sys.Host } { assert endpoint(p)? == "https://opencode.ai/inference/openai/v1/chat/completions" }
+    let body = request(m, [message("user", "say \"hello\"")], catalog(Plan {}), false)
+    let doc = std.json.Cursor.new(body)
+    assert valid_json(body)
+    assert doc.field("model")?.as_str()? == "deepseek-v4.1-flash-fast"
+    assert doc.field("stream")?.as_bool()?
+    assert doc.field("tools")?.index(0)?.field("function")?.field("name")?.as_str()? == "read"
+    assert doc.get_field("reasoning_effort")?.is_none()
+    assert doc.get_field("include_reasoning")?.is_none()
+    assert (try select(m.id, "max")).is_err()
+}
+
+test "all provider defaults build valid requests" {
+    for m in models() {
+        let p = provider(m.provider)?
+        assert p.id == m.provider
+        let body = request(m, [message("user", "hello")], catalog(Plan { web: true }), false)
+        assert valid_json(body)
+        let repair = request(m, [], "", true)
+        assert valid_json(repair)
+        assert !repair.contains("\"tools\"")
+    }
+}
+
+test "streamed reasoning and fragmented tool arguments are separate" {
+    let answer = Answer {}
+    let first = r#"{"choices":[{"delta":{"reasoning_content":"private","tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{"}}]}}]}"#
+    let next = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"path\":\"README.md\"}"}}]}}]}"#
+    assert delta(first, mut answer)? == ""
+    assert delta(next, mut answer)? == ""
+    assert answer.content == ""
+    assert answer.calls[0].arguments == r#"{"path":"README.md"}"#
+    let replay = assistant("opencode", answer)
+    assert valid_json(replay)
+    assert std.json.Cursor.new(replay).field("reasoning_content")?.as_str()? == "private"
+    assert !assistant("groq", answer).contains("private")
+    let invalid: Option<str> = try delta(r#"{"choices":[{"delta":{"tool_calls":[{"index":128}]}}]}"#, mut answer)
+    assert invalid.is_none()
+}
+
+test "CLI overrides stop at the first word" {
+    let o = parse(["-c", "--model=groq:openai/gpt-oss-20b", "--reasoning", "high", "explain", "--help"])?
+    assert o.mode == "continue"
+    assert o.question == "explain --help"
+    assert o.reasoning == "high"
+    assert (try parse(["--set-key", "opencode", "secret"])).is_err()
+    assert (try parse(["--model", "a", "-m", "b"])).is_err()
+    assert parse(["--", "--set-key"])?.question == "--set-key"
+}
+
+test "validate the complete document and preserve exact numbers" {
+    assert validated("```json\n[1.234567890123456789]\n```") == "[1.234567890123456789]"
+    assert validated("prefix [1]") == ""
+    assert validated("[1] [2]") == ""
+    assert validated("false") == "false"
+    assert json_only("List three items. Return only JSON.")
+    assert !json_only("Return only JSONL")
+}
+
+test "protected paths stay private" {
+    for name in ["../secret", "/etc/passwd", "src/.AWS/config", ".env.local", "KEY.PEM", "a/credentials", ".ssh/id_rsa"] {
+        assert !allowed(name)
+    }
+    assert allowed("fixtures/.env.example")
+    assert allowed("src/foo.rs")
+    assert !valid_key("token\nother")
+    assert clean("abc\u{1b}\u{9b}\r") == "abc"
+}
+
+test "config and history preserve provider selections" {
+    let s = Session { agent: "opencode", cwd: "/tmp", harness_session_id: "hello", updated_at: 5,
+        settings: .Some(Saved { model: .Some("opencode:deepseek-v4.1-flash-fast"), reasoning: .Some("none") }) }
+    assert session_file(s)? == "opencode-a430d84680aabd0b.json"
+    let decoded = std.json.decode<Session>(std.json.encode(s))?
+    assert selected(Options {}, Config {}, decoded)?.provider == "opencode"
+    assert selected(Options { model: "gpt-oss-120b" }, Config {}, decoded)?.effort == "low"
+}
+
+test "mermaid can be drawn or left as source" {
+    provide { Native, std.sys.Host } {
+        assert diagram("invalid graph").is_empty()
+        let result = diagram("flowchart LR\nA --> B")
+        if env("WUT_TEST_IMAGES") == "1" { assert result.starts_with("\u{1b}_Ga=T,f=100") }
+    }
+}
+
+test "glob wildcards respect path components and literal regex symbols" {
+    let glob = compile_glob("src/**.rs")?
+    assert regex.is_match(glob, "src/main.rs")
+    assert !regex.is_match(glob, "src/a/main.rs")
+    assert !regex.is_match(glob, "test/src/main.rs")
+    assert regex.is_match(compile_glob("a[1].?")?, "a[1].c")
+    assert !regex.is_match(compile_glob("a[1].?")?, "a1.c")
+}
+
+test "terminal JSON escapes controls without changing the value" {
+    let value = "\"café\u{9b}2J\""
+    let output = terminal_json(value)
+    assert !output.contains("\u{9b}")
+    assert std.json.decode<str>(value)? == std.json.decode<str>(output)?
+}
