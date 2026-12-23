@@ -8,7 +8,33 @@ pub struct Options {
     provider: str = ""
 }
 
-pub const HELP: str = "Usage: wut [options] [QUESTION...]\n  -c, --continue       Continue the latest chat here\n  -s, --sessions       Browse saved sessions\n  -m, --model MODEL    Choose a model from --models\n      --reasoning LEVEL\n      --models         List providers and models\n      --settings       Configure defaults and instructions\n      --set-key [cerebras|groq|ai-gateway|tinfoil|opencode]\n      --benchmark      Measure first text and total latency\n  -h, --help           Print help\n  -V, --version        Print version\n"
+pub const HELP: str = r#"Ask, then do. Follow up when you need to.
+
+Usage:
+  wut [QUESTION...]
+  wut -c [QUESTION...]
+  wut --sessions
+  wut --settings
+  wut --set-key [cerebras|groq|ai-gateway|tinfoil|opencode]
+  wut --models
+  wut --benchmark [--model MODEL]
+  wut --upgrade
+
+With no question, wut starts an interactive session.
+
+Options:
+  -c, --continue      Continue the latest session here
+  -s, --sessions      Choose a saved session to continue
+  -m, --model MODEL   Use a model ID from --models
+      --reasoning LEVEL  Set this invocation's reasoning level
+      --models        List models and required API key variables
+      --benchmark     Measure first-text and total response time
+      --settings      Configure defaults and instructions
+      --set-key       Save an API key using hidden input
+      --upgrade       Upgrade to the latest release
+  -h, --help          Print help
+  -V, --version       Print version
+"#
 
 pub fn parse(args: Vec<str>) -> Options fails { Problem } {
     let opts = Options {}
@@ -58,6 +84,8 @@ pub fn parse(args: Vec<str>) -> Options fails { Problem } {
             "--sessions" => "sessions"
             "--settings" => "settings"
             "--models" => "models"
+            "--upgrade" => "upgrade"
+            "--internal-update-check" => "update"
             "--benchmark" => "benchmark"
             _ => fail problem("unknown option '$a'")
         }
@@ -84,30 +112,30 @@ pub fn provider(id: str) -> Provider fails { Problem } {
     }
 }
 
-pub struct Model { id: str, provider: str, api: str, effort: str, levels: str }
+pub struct Model { id: str, name: str, provider: str, api: str, effort: str, levels: str }
 
-priv fn model(p: str, api: str, effort: str, levels: str) -> Model {
+priv fn model(p: str, api: str, name: str, effort: str, levels: str) -> Model {
     let id = if p == "cerebras" || p == "ai-gateway" { api.clone() } else { "$p:$api" }
-    Model { id: move id, provider: p.clone(), api: api.clone(), effort: effort.clone(), levels: levels.clone() }
+    Model { id: move id, name: name.clone(), provider: p.clone(), api: api.clone(), effort: effort.clone(), levels: levels.clone() }
 }
 
 pub fn models() -> Vec<Model> {
     [
-        model("cerebras", "gpt-oss-120b", "low", "low medium high"),
-        model("cerebras", "qwen-3.8-27b", "high", "none low medium high"),
-        model("opencode", "deepseek-v4.1-flash-fast", "none", "none"),
-        model("opencode", "deepseek-v4.1-flash-ultra-fast", "none", "none"),
-        model("opencode", "deepseek-v4.1-flash", "none", "none"),
-        model("groq", "openai/gpt-oss-20b", "low", "low medium high"),
-        model("groq", "openai/gpt-oss-120b", "low", "low medium high"),
-        model("ai-gateway", "deepseek/deepseek-v4.1-flash-1017-fast", "none", "none low medium high"),
-        model("ai-gateway", "deepseek/deepseek-v4.1-flash-1017-ultrafast", "none", "none low high max"),
-        model("tinfoil", "gpt-oss-120b", "low", "low medium high"),
-        model("tinfoil", "kimi-k3-1-pro", "low", "low high max"),
-        model("tinfoil", "glm-5-3", "low", "low high max"),
-        model("tinfoil", "deepseek-v4-1-flash", "none", "none low high xhigh max"),
-        model("tinfoil", "gemma4-31b", "none", "none minimal low medium high xhigh max"),
-        model("tinfoil", "llama3-3-70b", "none", "none")
+        model("cerebras", "gpt-oss-120b", "GPT OSS 120B", "low", "low medium high"),
+        model("cerebras", "qwen-3.8-27b", "Qwen 3.8 27B", "high", "none low medium high"),
+        model("groq", "openai/gpt-oss-20b", "GPT OSS 20B (Groq)", "low", "low medium high"),
+        model("groq", "openai/gpt-oss-120b", "GPT OSS 120B (Groq)", "low", "low medium high"),
+        model("ai-gateway", "deepseek/deepseek-v4.1-flash-1017-fast", "DeepSeek V4.1 Flash 1017 Fast", "none", "none low medium high"),
+        model("ai-gateway", "deepseek/deepseek-v4.1-flash-1017-ultrafast", "DeepSeek V4.1 Flash 1017 Ultrafast", "none", "none low high max"),
+        model("tinfoil", "gpt-oss-120b", "GPT OSS 120B (Tinfoil)", "low", "low medium high"),
+        model("tinfoil", "kimi-k3-1-pro", "Kimi K3.1 Pro (Tinfoil)", "low", "low high max"),
+        model("tinfoil", "glm-5-3", "GLM 5.3 (Tinfoil)", "low", "low high max"),
+        model("tinfoil", "deepseek-v4-1-flash", "DeepSeek V4.1 Flash (Tinfoil)", "none", "none low high xhigh max"),
+        model("tinfoil", "gemma4-31b", "Gemma 4 31B (Tinfoil)", "none", "none minimal low medium high xhigh max"),
+        model("tinfoil", "llama3-3-70b", "Llama 3.3 70B (Tinfoil)", "none", "none"),
+        model("opencode", "deepseek-v4.1-flash-fast", "DeepSeek V4.1 Flash 1214 Fast (OpenCode)", "none", "none"),
+        model("opencode", "deepseek-v4.1-flash-ultra-fast", "DeepSeek V4.1 Flash 1214 Ultra Fast (OpenCode)", "none", "none"),
+        model("opencode", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1214 (OpenCode)", "none", "none")
     ]
 }
 

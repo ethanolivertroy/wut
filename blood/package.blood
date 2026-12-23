@@ -6,7 +6,7 @@ Package {
         linux: Link { libs: ["dl"] }
         symbols: ["wut_*", "isatty", "getpid"]
         common: Link {
-            c_sources: ["native.c", "http.c", "image.c"]
+            c_sources: ["native.c", "http.c", "image.c", "update.c"]
         }
     }
     deps: [Dep { name: "mermaid", source: .Blood }, Dep { name: "regex", source: .Blood }]

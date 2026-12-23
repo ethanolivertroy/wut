@@ -82,9 +82,11 @@ pub fn delta(data: str, mut a: Answer) -> str fails { std.json.Bad, Problem } {
     a.reasoning.push(fallback(d.str_or("reasoning", "") ?? "", d.str_or("reasoning_content", "") ?? ""))
     if (try d.field("tool_calls")) is .Ok(entries) {
         let list = entries
+        let fragments: u64 = 0
         while list.next_elem()? is .Some(item) {
             let idx = item.u64_or("index", 0)?
-            if idx >= 128 { fail problem("too many tool calls") }
+            fragments += 1
+            if fragments > 128 || idx >= 128 { fail problem("too many tool calls") }
             if idx >= a.calls.len() { a.calls.reserve(idx + 1 - a.calls.len()) }
             while a.calls.len() <= idx { a.calls.push(Call {}) }
             let id = item.str_or("id", "") ?? ""
@@ -101,14 +103,30 @@ pub fn delta(data: str, mut a: Answer) -> str fails { std.json.Bad, Problem } {
 pub fn stream(p: Provider, key: str, body: str, show: bool, timeout: i32, color: str = "") -> Answer
     needs { Native, std.sys.Env, std.sys.Clock } fails { Problem } {
     let local: i32 = if p.id == "tinfoil" { 1 } else { 0 }
-    if Native.start(endpoint(p)?, key, body, local, timeout, 0) == 0 { fail problem("could not initialize libcurl") }
+    if Native.start(endpoint(p)?, key, body, local, timeout * 1000, 0) == 0 { fail problem("could not initialize libcurl") }
     defer { Native.finish() }
     let a = Answer {}
     let screen = Display { terminal: show && Native.tty(1) != 0, graphics: show && images(), color: ansi(color) }
     let bytes = std.bytes.Bytes.zeroed(1048576)
     let error = ""
+    let began = std.sys.Clock.now()
+    let spin = timeout == 0 && Native.tty(1) != 0 && Native.tty(2) != 0 && std.sys.Env.var("WUT_NO_SPINNER").is_none() && !env("TERM").is_empty() && env("TERM") != "dumb"
+    let spinning = false
+    defer { if spinning { err("\r\u{1b}[2K") } }
     while true {
         let n = Native.line(mut bytes.slice_mut(0, 1048576))
+        if n == -5 {
+            if spin && a.first == 0 {
+                let elapsed = (std.sys.Clock.now() - began) / 1000000
+                if elapsed >= 150 {
+                    let tick = (elapsed - 150) / 180
+                    let label = if tick >= 32 { "still asking" } else { "asking" }
+                    err("\r\u{1b}[2K$label${std.text.repeat(".", tick % 4)}")
+                    spinning = true
+                }
+            }
+            continue
+        }
         let status = Native.status()
         if n == -3 { fail problem("cancelled") }
         if n == -4 { fail problem("stream line exceeds 1048576 bytes") }
@@ -138,6 +156,7 @@ pub fn stream(p: Provider, key: str, body: str, show: bool, timeout: i32, color:
         if !reason.is_empty() { fail problem(reason.replace(key, "[redacted]")) }
         let text = delta(data, mut a) catch { std.json.Bad { .. } => fail problem("invalid provider event"), Problem { message } => fail problem(message.clone()) }
         if !text.is_empty() {
+            if spinning { err("\r\u{1b}[2K"); spinning = false }
             if a.first == 0 { a.first = std.sys.Clock.now() }
             if show { display(mut screen, text, false) }
         }

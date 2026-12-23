@@ -13,7 +13,7 @@ import unittest
 
 BINARY = Path(os.environ.get(
     "WUT_TEST_BINARY", os.environ.get(
-        "WUT_BIN", str(Path(__file__).resolve().parents[1] / "target/debug/wut")
+        "WUT_BIN", str(Path(__file__).resolve().parents[1] / "blood/wut")
     )
 )).resolve()
 

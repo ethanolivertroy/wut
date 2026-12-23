@@ -59,7 +59,7 @@ priv fn system_prompt(cfg: Config) -> str needs { std.sys.Clock } {
     move prompt
 }
 
-pub fn ask(s: Session, cfg: Config, model: Model, question: str, input: str) -> Answer
+pub fn ask(s: Session, mut state: Triage, cfg: Config, model: Model, question: str, input: str) -> Answer
     needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
     let p = provider(model.provider)?
     let key = auth(p)?
@@ -67,7 +67,7 @@ pub fn ask(s: Session, cfg: Config, model: Model, question: str, input: str) -> 
     let prompt = question.clone()
     if !input.is_empty() {
         let fence = if input.contains("```") { "````" } else { "```" }
-        prompt.push("\n\n$fence\n$input\n$fence")
+        prompt.push("\n\n$fence\n${std.text.trim_end(input)}\n$fence")
     }
     let system = system_prompt(cfg)
     if images() { system.push(" This terminal displays Mermaid diagrams. Use fenced mermaid blocks when a diagram helps.") }
@@ -79,7 +79,7 @@ pub fn ask(s: Session, cfg: Config, model: Model, question: str, input: str) -> 
     history.push(message("user", prompt))
     let m = model.clone()
     if m.effort == "auto" { m = select(model.id, "")? }
-    let plan = triage(question, s, mut m, model.effort == "auto")
+    let plan = triage(mut state, question, s, mut m, model.effort == "auto")?
     let tools = catalog(plan)
     let read = false
     for _ in 0..12 {
@@ -90,22 +90,42 @@ pub fn ask(s: Session, cfg: Config, model: Model, question: str, input: str) -> 
                 let text = validated(a.content)
                 if text.is_empty() { text = repair_json(p, key, m, prompt, a.content)? }
                 a.content = move text
-                out(terminal_json(a.content))
+                let answer = if Native.tty(1) != 0 { terminal_json(a.content) } else { a.content.clone() }
+                out("$answer\n")
+            } else if Native.tty(1) == 0 {
+                let start: u64 = 0
+                while start < a.content.len() && (a.content.byte(start) == 10 || a.content.byte(start) == 13) { start += 1 }
+                out("${std.text.trim_end(a.content[start..a.content.len()])}\n")
             }
-            if !a.content.ends_with("\n") { out("\n") }
             return move a
         }
-        if !json && !a.content.is_empty() { out("\n") }
         history.push(assistant(p.id, a))
         for call in a.calls {
             if Native.cancelled() != 0 { fail problem("cancelled") }
+            if Native.tty(2) != 0 {
+                let args = std.json.Cursor.new(call.arguments)
+                let field = if call.name == "web_search" { "query" } else if call.name == "read" || call.name == "ls" { "path" } else { "pattern" }
+                let detail = args.str_or(field, "") ?? ""
+                let note = clean("${call.name} $detail").replace("\n", " ")
+                if Native.write(2, "\u{1b}[2m· ${clip(note, 120)}\u{1b}[0m\n") == 0 { fail problem("could not display tool") }
+            }
             let result = ""
             if call.name == "web_search" {
                 if read || !plan.web { result = "web_search is unavailable after workspace files have been read or when disabled" }
-                else { result = search(call.arguments) ?? "web search failed" }
+                else { result = search(call.arguments) catch {
+                    Problem { message } => {
+                        if message == "cancelled" { fail problem("cancelled") }
+                        message.clone()
+                    }
+                } }
             } else if plan.files {
                 if call.name == "read" || call.name == "grep" { read = true }
-                result = workspace(call) catch { Problem { message } => message.clone() }
+                result = workspace(call) catch {
+                    Problem { message } => {
+                        if message == "cancelled" { fail problem("cancelled") }
+                        message.clone()
+                    }
+                }
             } else { result = "workspace tools are disabled" }
             history.push("{\"role\":\"tool\",\"tool_call_id\":${quote(call.id)},\"content\":${quote(result)}}")
         }
@@ -113,9 +133,12 @@ pub fn ask(s: Session, cfg: Config, model: Model, question: str, input: str) -> 
     fail problem("stopped after 12 tool rounds")
 }
 
-pub fn turn(mut s: Session, cfg: Config, model: Model, question: str, input: str)
+pub fn turn(mut s: Session, mut state: Triage, cfg: Config, model: Model, question: str, input: str)
     needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
-    let a = ask(s, cfg, model, question, input)?
+    let _ = Native.cancelled()
+    let a = ask(s, mut state, cfg, model, question, input)?
+    if Native.output_failed() != 0 { fail problem("could not write answer") }
+    if Native.cancelled() != 0 { fail problem("cancelled") }
     let size = if input.len() < 1024 { "${input.len()} bytes" } else { "${(input.len()+1023)/1024} KiB" }
     let saved = if input.is_empty() { question.clone() } else { "$question [+$size of piped input]" }
     let replay = model.provider == "opencode" || model.provider == "ai-gateway" || model.provider == "tinfoil"

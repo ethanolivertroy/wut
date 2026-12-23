@@ -49,7 +49,7 @@ download_release_assets() {
   fi
 
   download "$release_url_base/$release_archive_name" \
-    "$release_destination/$release_archive_name"
+    "$release_destination/$release_archive_name" || return 1
   download "$release_url_base/$release_archive_name.sha256" \
     "$release_destination/$release_archive_name.sha256"
 }
@@ -67,6 +67,18 @@ detect_target() {
     *) error "unsupported architecture: $(uname -m)" ;;
   esac
 
+  if [ "${WUT_RUNTIME:-blood}" != rust ]; then
+    case "$os:$arch" in
+      unknown-linux-musl:*)
+        if getconf GNU_LIBC_VERSION 2>/dev/null | awk -F '[ .]' '$1=="glibc" && ($2>2 || ($2==2 && $3>=34)) { ok=1 } END { exit !ok }'; then
+          os=unknown-linux-gnu
+        fi
+        ;;
+      apple-darwin:aarch64)
+        if [ "$(uname -r | cut -d. -f1)" -ge 24 ]; then os=apple-darwin-blood; fi
+        ;;
+    esac
+  fi
   printf '%s-%s\n' "$arch" "$os"
 }
 
@@ -243,19 +255,30 @@ main() {
     [ -f "$script_dir/Cargo.toml" ] &&
     grep -Eq '^name = "wut"$' "$script_dir/Cargo.toml" &&
     [ -f "$script_dir/src/main.rs" ]; then
-    cargo_bin="${CARGO:-}"
-    if [ -z "$cargo_bin" ] && [ -n "${HOME:-}" ] &&
-      [ -x "${CARGO_HOME:-"$HOME/.cargo"}/bin/cargo" ]; then
-      cargo_bin="${CARGO_HOME:-"$HOME/.cargo"}/bin/cargo"
-    fi
-    if [ -z "$cargo_bin" ]; then
-      require cargo
-      cargo_bin="cargo"
-    fi
-    printf 'building wut from %s...\n' "$script_dir" >&2
-    CARGO_TARGET_DIR="$temp_dir/target" "$cargo_bin" build \
-      --manifest-path "$script_dir/Cargo.toml" --locked --release
-    source_binary="$temp_dir/target/release/wut"
+    case "$(detect_target)" in
+      *-linux-gnu | *-darwin-blood)
+        blood_bin="${BLOOD:-blood}"
+        require "$blood_bin"
+        printf 'building wut with Blood from %s...\n' "$script_dir" >&2
+        (cd "$script_dir/blood" && BLOOD_CPU="${BLOOD_CPU:-generic}" "$blood_bin" build -o "$temp_dir/wut")
+        source_binary="$temp_dir/wut"
+        ;;
+      *)
+        cargo_bin="${CARGO:-}"
+        if [ -z "$cargo_bin" ] && [ -n "${HOME:-}" ] &&
+          [ -x "${CARGO_HOME:-"$HOME/.cargo"}/bin/cargo" ]; then
+          cargo_bin="${CARGO_HOME:-"$HOME/.cargo"}/bin/cargo"
+        fi
+        if [ -z "$cargo_bin" ]; then
+          require cargo
+          cargo_bin="cargo"
+        fi
+        printf 'building wut from %s...\n' "$script_dir" >&2
+        CARGO_TARGET_DIR="$temp_dir/target" "$cargo_bin" build \
+          --manifest-path "$script_dir/Cargo.toml" --locked --release
+        source_binary="$temp_dir/target/release/wut"
+        ;;
+    esac
     [ -f "$source_binary" ] || error "local build did not produce wut"
   else
     require uname
@@ -272,7 +295,15 @@ main() {
     unpacked="$temp_dir/unpacked"
 
     printf 'installing wut...\n' >&2
-    download_release_assets "$tag" "$archive_name" "$temp_dir" "$release_url"
+    # Releases before the Blood port have only the four compatibility assets.
+    # Never retry a failed verification with another binary.
+    if ! download_release_assets "$tag" "$archive_name" "$temp_dir" "$release_url"; then
+      fallback=$(WUT_RUNTIME=rust detect_target)
+      [ "$fallback" != "$target" ] || error "could not download $archive_name"
+      archive_name="wut-$fallback.tar.gz"
+      archive="$temp_dir/$archive_name"
+      download_release_assets "$tag" "$archive_name" "$temp_dir" "$release_url"
+    fi
     verify_checksum "$archive"
 
     mkdir -p "$unpacked"

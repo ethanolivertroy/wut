@@ -64,7 +64,7 @@ test "validate the complete document and preserve exact numbers" {
 }
 
 test "protected paths stay private" {
-    for name in ["../secret", "/etc/passwd", "src/.AWS/config", ".env.local", "KEY.PEM", "a/credentials", ".ssh/id_rsa"] {
+    for name in ["../secret", "/etc/passwd", "src/.AWS/config", ".env.local", "KEY.PEM", "a/credentials", "a/.CREDENTIALS.1.tmp", "credentials.tmp.2", ".wut-123-456", ".ssh/id_rsa"] {
         assert !allowed(name)
     }
     assert allowed("fixtures/.env.example")

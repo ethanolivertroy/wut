@@ -52,6 +52,13 @@ environment override saved keys for their provider. The
 the per-provider paths and `$XDG_CONFIG_HOME` support. The npm wrapper itself
 does not save credentials.
 
+## Blood and OpenCode (upcoming)
+
+The next release selects Blood on Linux with glibc 2.34+ and on Apple Silicon
+macOS 15+. Other supported platforms use the Rust compatibility build.
+Both builds support OpenCode Console. Run `wut --set-key opencode` or set
+`OPENCODE_API_KEY`, then try `wut -m opencode:deepseek-v4.1-flash-fast "list open ports"`.
+
 ## Tinfoil (upcoming)
 
 Optional [Tinfoil local proxy support](https://github.com/ethanolivertroy/wut#tinfoil-local-proxy)
@@ -73,6 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/ethanolivertroy/wut/main/install.sh
 
 ## Environment
 
+- `WUT_RUNTIME=rust` — use the compatibility build in a separate cache
 - `WUT_NPM_CACHE_DIR` — where the binary is cached (default `$XDG_CACHE_HOME/wut-npm`)
 - `WUT_NPM_BASE_URL` — override the release download base (defaults to the GitHub release)
 - `WUT_NPM_VERBOSE` — print the install path when the binary is first unpacked

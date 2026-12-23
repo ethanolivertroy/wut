@@ -1,36 +1,74 @@
 namespace wut
 
-priv fn post(url: str, key: str, body: str, timeout: i32, exa: i32) -> str needs { Native } fails { Problem } {
-    if !valid_key(key) || Native.start(url, key, body, 0, timeout, exa) == 0 { fail problem("could not initialize request") }
+priv struct Response { status: i32, delay: i32 = 0, text: str = "" }
+
+priv fn post(url: str, key: str, body: str, timeout: i32, exa: i32) -> Response needs { Native } fails { Problem } {
+    if !valid_key(key) || Native.start(url, key, body, if url.starts_with("http://127.0.0.1:") { 1 } else { 0 }, timeout, exa) == 0 { fail problem("could not initialize request") }
     defer { Native.finish() }
     let bytes = std.bytes.Bytes.zeroed(1048576)
     let result = ""
     while true {
         let n = Native.line(mut bytes.slice_mut(0, 1048576))
+        if n == -5 { continue }
+        if n == -3 { fail problem("cancelled") }
+        if Native.status() >= 400 { return Response { status: Native.status(), delay: Native.retry_ms() } }
         if n == -1 { break }
         if n < 0 || Native.status() != 200 { fail problem("request failed") }
         result.push(std.text.from_utf8_slice(bytes.view_of()[0..n.to_u64()]) ?? "")
         result.push("\n")
     }
     if !valid_json(result) { fail problem("invalid response") }
-    move result
+    Response { status: 200, text: move result }
 }
 
 pub fn search(arguments: str) -> str needs { Native, std.sys.Env } fails { Problem } {
     let query = std.json.Cursor.new(arguments).str_or("query", "") ?? ""
     if query.is_empty() { fail problem("missing search query") }
     let body = "{\"query\":${quote(query)},\"type\":\"instant\",\"numResults\":5,\"contents\":{\"highlights\":true}}"
-    clip(post("https://api.exa.ai/search", env("EXA_API_KEY").trim(), body, 10, 1)?, 32768)
+    let response = post("https://api.exa.ai/search", env("EXA_API_KEY").trim(), body, 10000, 1)?
+    if response.status != 200 { fail problem("web search failed") }
+    clip(response.text, 32768)
 }
 
 @derive(Copy)
 pub struct Plan { files: bool = true, web: bool = false }
 
-pub fn triage(question: str, s: Session, mut model: Model, auto: bool) -> Plan
-    needs { Native, std.sys.Env, std.sys.Fs } {
+@derive(Copy)
+pub struct Triage { disabled: bool = false }
+
+priv fn classify(mut state: Triage, url: str, key: str, body: str) -> str
+    needs { Native, std.sys.Clock } fails { Problem } {
+    let start = std.sys.Clock.now()
+    for attempt in 0..2 {
+        let elapsed = (std.sys.Clock.now() - start) / 1000000
+        if elapsed >= 2000 { break }
+        let response = post(url, key, body, (2000 - elapsed).to_i32(), 0) catch {
+            Problem { message } => {
+                if message == "cancelled" { fail problem("cancelled") }
+                return ""
+            }
+        }
+        let status = response.status
+        if status == 200 { return response.text.clone() }
+        if status == 401 || status == 403 || status == 422 {
+            state.disabled = true
+            err("wut: TypeSafe triage disabled (HTTP $status)\n")
+            break
+        }
+        if attempt != 0 || (status != 429 && status != 529) { break }
+        let delay = if response.delay > 250 { response.delay } else { 250 }
+        if (std.sys.Clock.now() - start) / 1000000 + delay.to_u64() >= 2000 { break }
+        Native.pause(delay)
+        if Native.cancelled() != 0 { fail problem("cancelled") }
+    }
+    ""
+}
+
+pub fn triage(mut state: Triage, question: str, s: Session, mut model: Model, auto: bool) -> Plan
+    needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem } {
     let plan = Plan { web: !env("EXA_API_KEY").trim().is_empty() }
     let key = env("TYPESAFE_API_KEY").trim()
-    if key.is_empty() { return plan }
+    if state.disabled || key.is_empty() { return plan }
     let base = fallback(env("TYPESAFE_BASE_URL"), "https://api.typesafe.ai")
     if !base.starts_with("https://") && !base.starts_with("http://127.0.0.1:") { return plan }
     let entries = Vec.new<str>()
@@ -45,15 +83,17 @@ pub fn triage(question: str, s: Session, mut model: Model, auto: bool) -> Plan
         recent.push("{\"user\":${quote(clip(t.user, 300))},\"assistant\":${quote(clip(t.assistant, 300))}}")
     }
     let conversation = std.text.join(recent, ",")
-    let state = "{\"question\":${quote(clip(question, 2000))},\"workspace\":{\"entries\":${std.json.encode(entries)}},\"conversation\":[$conversation]}"
-    let body = "{\"model\":\"jev-1.13.0\",\"state\":$state,\"questions\":$QUESTIONS}"
-    let response = post("$base/v1/systemone", key, body, 2, 0) ?? ""
+    let payload = "{\"question\":${quote(clip(question, 2000))},\"workspace\":{\"entries\":${std.json.encode(entries)}},\"conversation\":[$conversation]}"
+    let body = "{\"model\":\"jev-1.13.0\",\"state\":$payload,\"questions\":$QUESTIONS}"
+    let slash = if base.ends_with("/") { "" } else { "/" }
+    let response = classify(mut state, "$base${slash}v1/systemone", key, body)?
+    if response.is_empty() { return plan }
     let root = std.json.Cursor.new(response)
     if (try root.field("answers")) is .Ok(answers) {
-        if (try answers.field("needs_workspace_files")) is .Ok(a) { plan.files = (a.f64_or("noul", 1.0) ?? 1.0) > 0.2 }
-        if (try answers.field("needs_current_web_information")) is .Ok(a) { plan.web = plan.web && (a.f64_or("noul", 1.0) ?? 1.0) > 0.2 }
-        if auto && (try answers.field("thinking_required")) is .Ok(a) {
-            if (a.f64_or("confidence", 0.0) ?? 0.0) >= 0.5 {
+        if (try answers.field("needs_workspace_files")) is .Ok(a) && (a.str_or("type", "") ?? "") == "noul" { plan.files = (a.f64_or("noul", 1.0) ?? 1.0) > 0.2 }
+        if (try answers.field("needs_current_web_information")) is .Ok(a) && (a.str_or("type", "") ?? "") == "noul" { plan.web = plan.web && (a.f64_or("noul", 1.0) ?? 1.0) > 0.2 }
+        if auto && !model.levels.is_empty() && (try answers.field("thinking_required")) is .Ok(a) {
+            if (a.str_or("type", "") ?? "") == "choice" && (a.f64_or("confidence", 0.0) ?? 0.0) >= 0.5 {
                 let levels = model.levels.split(" ")
                 let kind = a.str_or("choice", "") ?? ""
                 if kind == "recall" { model.effort = levels[0].clone() }

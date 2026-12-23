@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 extern int wut_cancelled(void);
 
@@ -54,6 +55,29 @@ static struct curl_slist *headers;
 static char *pending;
 static size_t used, offset, total, capacity;
 static int finished;
+static int retry_ms, has_ms;
+
+int wut_retry_ms(void) { return retry_ms; }
+
+// libcurl header slices are not NUL terminated. Bound delays to the entire
+// triage budget before conversion, including on overflowing Retry-After.
+static size_t retry_header(char *bytes, size_t size, size_t count, void *ctx) {
+    (void)ctx;
+    size_t n = size * count;
+    int ms = n >= 15 && !strncasecmp(bytes, "retry-after-ms:", 15);
+    if (!ms && (has_ms || n < 12 || strncasecmp(bytes, "retry-after:", 12))) return n;
+    size_t prefix = ms ? 15 : 12;
+    char value[64];
+    if (n - prefix >= sizeof value) { retry_ms = 2000; return n; }
+    memcpy(value, bytes + prefix, n - prefix);
+    value[n - prefix] = 0;
+    double delay = strtod(value, NULL) * (ms ? 1 : 1000);
+    if (delay >= 0) {
+        retry_ms = delay >= 2000 ? 2000 : (int)delay;
+        has_ms = ms;
+    }
+    return n;
+}
 
 static size_t receive(char *bytes, size_t size, size_t count, void *ctx) {
     (void)ctx;
@@ -115,7 +139,9 @@ int wut_start(const char *url, size_t nu, const char *key, size_t nk,
     SET(COPYPOSTFIELDS, data);
     SET(WRITEFUNCTION, receive);
     SET(CONNECTTIMEOUT, 10L);
-    SET(TIMEOUT, (long)timeout);
+    retry_ms = has_ms = 0;
+    SET(HEADERFUNCTION, retry_header);
+    SET(TIMEOUT_MS, (long)timeout);
     SET(LOW_SPEED_LIMIT, 1L);
     SET(LOW_SPEED_TIME, 90L);
     SET(NOSIGNAL, 1L);
@@ -135,7 +161,7 @@ int wut_status(void) {
 }
 
 // Return byte count, -1 for EOF, -2 for transport failure, -3 for
-// cancellation, or -4 for an oversized line.
+// cancellation, -4 for an oversized line, or -5 for a display tick.
 int wut_line(char *out, size_t cap) {
     for (;;) {
         if (wut_cancelled()) return -3;
@@ -164,8 +190,10 @@ int wut_line(char *out, size_t cap) {
             int queued;
             CURLMsg *msg = http.multi_info_read(pool, &queued);
             finished = msg && msg->msg == CURLMSG_DONE && msg->data.result == CURLE_OK ? -1 : -2;
-        } else if (used == before && http.multi_poll(pool, NULL, 0, 100, NULL) != CURLM_OK) {
-            return -2;
+        } else if (used == before) {
+            int ready = 0;
+            if (http.multi_poll(pool, NULL, 0, 100, &ready) != CURLM_OK) return -2;
+            if (!ready) return -5;
         }
     }
 }

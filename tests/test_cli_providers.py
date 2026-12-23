@@ -11,7 +11,7 @@ import unittest
 
 BINARY = Path(os.environ.get(
     "WUT_TEST_BINARY", os.environ.get(
-        "WUT_BIN", str(Path(__file__).resolve().parents[1] / "target/debug/wut")
+        "WUT_BIN", str(Path(__file__).resolve().parents[1] / "blood/wut")
     )
 )).resolve()
 
@@ -35,6 +35,24 @@ class ProviderCliTests(unittest.TestCase):
             [str(BINARY), *args], env=self.environment,
             capture_output=True, text=True, timeout=5,
         )
+
+    def test_interactive_cursor_multiline_paste_and_restore(self):
+        from test_credential_setup import Terminal
+
+        self.environment["TINFOIL_API_KEY"] = "fixture"
+        requests = self.proxy([self.sse({"content": "**Hello** there"})])
+        terminal = Terminal(["-m", "tinfoil:gpt-oss-120b"], self.environment)
+        self.addCleanup(terminal.close)
+        terminal.read_until(b"[?2004h")
+        terminal.send("abD\x1b[D\x1b[200~é\nc\x1b[201~\r".encode())
+        terminal.read_until(b"Hello")
+        terminal.read_until(b"[?2004h", after=terminal.transcript.index(b"Hello"))
+        terminal.send(b"\x04")
+        code, transcript, restored = terminal.finish()
+        self.assertEqual(code, 0, transcript)
+        self.assertEqual(restored, terminal.before)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0][2]["messages"][-1]["content"], "abé\ncD")
 
     def test_models_does_not_require_credentials_or_a_valid_config(self):
         path = Path(self.temporary.name) / "invalid.json"
@@ -97,6 +115,39 @@ class ProviderCliTests(unittest.TestCase):
             for delta in deltas
         ) + "data: [DONE]\n\n"
         return 200, {"Content-Type": "text/event-stream"}, content
+
+    def test_triage_retries_rate_limit_then_removes_unneeded_tools(self):
+        requests = self.proxy([
+            (429, {"Retry-After-Ms": "1"}, "{}"),
+            (200, {}, json.dumps({"answers": {
+                "needs_workspace_files": {"type": "noul", "noul": 0.1},
+            }})),
+            self.sse({"content": "Answer"}),
+        ])
+        self.environment.update({
+            "TINFOIL_API_KEY": "fixture",
+            "TYPESAFE_API_KEY": "triage",
+            "TYPESAFE_BASE_URL": "http://127.0.0.1:" + self.environment["TINFOIL_PROXY_PORT"],
+        })
+        result = self.run_cli("-m", "tinfoil:gpt-oss-120b", "what is git?")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([r[0] for r in requests], [
+            "/v1/systemone", "/v1/systemone", "/v1/chat/completions",
+        ])
+        self.assertEqual(requests[0][1], "Bearer triage")
+        self.assertFalse(requests[-1][2].get("tools"))
+
+    @unittest.skipUnless(Path("/dev/full").exists(), "requires /dev/full")
+    def test_failed_answer_output_does_not_commit_session(self):
+        self.proxy([self.sse({"content": "Cannot write this"})])
+        self.environment["TINFOIL_API_KEY"] = "fixture"
+        with open("/dev/full", "wb") as full:
+            result = subprocess.run(
+                [str(BINARY), "-m", "tinfoil:gpt-oss-120b", "hello"],
+                stdout=full, stderr=subprocess.PIPE, env=self.environment, timeout=5,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no saved session", self.run_cli("-c", "hello").stderr)
 
     def test_tinfoil_streams_and_uses_tools_without_environment_http_proxy(self):
         requests = self.proxy([
@@ -175,6 +226,44 @@ class ProviderCliTests(unittest.TestCase):
         self.assertIn("note.txt", results[2])
         self.assertNotIn("private-fixture", str(requests))
         self.assertIn("web_search is unavailable", results[5])
+
+    def test_bare_pipe_and_tool_narration(self):
+        requests = self.proxy([
+            self.sse({"content": "Let me look."}, {"tool_calls": [
+                {"id": "listing", "index": 0, "function": {"name": "ls", "arguments": "{}"}},
+            ]}),
+            self.sse({"content": "\nYour answer.\n"}),
+        ])
+        self.environment["TINFOIL_API_KEY"] = "fixture"
+        result = subprocess.run(
+            [str(BINARY), "-m", "tinfoil:gpt-oss-120b"],
+            input="/etc/hosts perms?\n", text=True, capture_output=True,
+            env=self.environment, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "Your answer.\n")
+        self.assertEqual(requests[0][2]["messages"][-1]["content"], "/etc/hosts perms?")
+
+    def test_temporary_credentials_never_reach_the_model(self):
+        names = [".credentials.1.2.tmp", "Credentials.tmp.42", ".wut-123-456"]
+        root = Path(self.temporary.name) / "workspace"
+        root.mkdir()
+        for name in names:
+            (root / name).write_text("private-fixture")
+        calls = [("read", {"path": name}) for name in names]
+        calls.append(("grep", {"pattern": "private"}))
+        requests = self.proxy([self.sse({"tool_calls": [
+            {"id": str(i), "index": i, "function": {"name": name, "arguments": json.dumps(args)}}
+            for i, (name, args) in enumerate(calls)
+        ]}), self.sse({"content": "Done."})])
+        self.environment["TINFOIL_API_KEY"] = "fixture"
+        result = subprocess.run(
+            [str(BINARY), "-m", "tinfoil:gpt-oss-120b", "check this project"],
+            cwd=root, env=self.environment, capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(requests), 2)
+        self.assertNotIn("private-fixture", str(requests))
 
     def test_piped_context_and_reasoning_are_not_kept_on_disk(self):
         requests = self.proxy([
@@ -363,6 +452,18 @@ class ProviderCliTests(unittest.TestCase):
         for control in ["\x1b", "\x07", "\u009b"]:
             self.assertNotIn(control, result.stderr)
         self.assertIn("unknown model", result.stderr)
+
+    def test_invalid_custom_instructions_fail_before_auth(self):
+        path = Path(self.temporary.name) / "config.json"
+        self.environment["WUT_CONFIG"] = str(path)
+        for instructions in [False, {}, {"custom": 7}, {"custom": "hi", "extra": 1}]:
+            with self.subTest(instructions=instructions):
+                path.write_text(json.dumps({
+                    "version": 4, "response_color": "default", "instructions": instructions,
+                }))
+                result = self.run_cli("hello")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("instructions", result.stderr)
 
     def test_config_named_pipe_is_rejected_without_blocking(self):
         config = Path(self.temporary.name) / "config.json"

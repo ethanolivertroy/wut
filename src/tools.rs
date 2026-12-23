@@ -706,6 +706,7 @@ pub fn is_denied(path: &Path) -> bool {
         || SECRET_FILES.contains(&name.as_str())
         || name.starts_with(".credentials.")
         || name.starts_with("credentials.tmp.")
+        || name.starts_with(".wut-")
     {
         return true;
     }

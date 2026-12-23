@@ -1,4 +1,5 @@
 // POSIX interfaces missing from Blood's portable filesystem and terminal layers.
+#define _DARWIN_C_SOURCE
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
@@ -17,15 +18,28 @@
 #include <termios.h>
 #include <unistd.h>
 
-void wut_write(int fd, const unsigned char *p, size_t n) {
+static int output_failed;
+
+int wut_output_failed(void) {
+    int result = output_failed;
+    output_failed = 0;
+    return result;
+}
+
+int wut_write(int fd, const unsigned char *p, size_t n) {
     FILE *f = fd == 1 ? stdout : stderr;
-    fwrite(p, 1, n, f);
-    fflush(f);
+    if (fwrite(p, 1, n, f) == n && fflush(f) == 0) return 1;
+    if (fd == 1 && errno != EPIPE) output_failed = 1;
+    return 0;
 }
 
 static struct termios original;
 static volatile sig_atomic_t interrupted;
 static void cancel(int sig) { (void)sig; interrupted = 1; }
+
+void wut_pause(int ms) {
+    if (!interrupted) poll(NULL, 0, ms);
+}
 
 void wut_init(void) {
     umask(0077);
@@ -134,7 +148,7 @@ int64_t wut_open(const char *p, size_t n, int kind, uint64_t limit, int *fd) {
     path[n] = 0;
     int dir = parent_fd(path, kind == 2, 0, kind == 1, &leaf);
     if (dir < 0) return kind != 2 && errno == ENOENT ? -1 : -2;
-    int file = openat(dir, leaf, O_RDONLY | O_NOFOLLOW | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    int file = openat(dir, leaf, O_RDONLY | (kind == 0 ? 0 : O_NOFOLLOW) | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     int missing = file < 0 && errno == ENOENT;
     int safe = kind != 1 || private_dir(dir, 0);
     close(dir);
@@ -173,7 +187,9 @@ int wut_save(const char *p, size_t n, const char *data, size_t len, int key) {
     if (key && !private_dir(dir, 1)) goto done;
     if (fstatat(dir, leaf, &s, AT_SYMLINK_NOFOLLOW) == 0 &&
         (!S_ISREG(s.st_mode) || s.st_uid != geteuid() || s.st_nlink != 1)) goto done;
-    snprintf(tmp, sizeof tmp, ".wut-%ld-%08x", (long)getpid(), arc4random());
+    unsigned int nonce;
+    if (getentropy(&nonce, sizeof nonce)) goto done;
+    snprintf(tmp, sizeof tmp, ".credentials.%ld.%08x.tmp", (long)getpid(), nonce);
     int fd = openat(dir, tmp, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
     if (fd < 0) goto done;
     size_t off = 0;

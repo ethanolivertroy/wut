@@ -10,10 +10,11 @@ set -eu
 
 REPOSITORY="ethanolivertroy/wut"
 ASSETS="
+wut-aarch64-apple-darwin-blood.tar.gz
 wut-aarch64-apple-darwin.tar.gz
-wut-aarch64-unknown-linux-musl.tar.gz
+wut-aarch64-unknown-linux-gnu.tar.gz
 wut-x86_64-apple-darwin.tar.gz
-wut-x86_64-unknown-linux-musl.tar.gz
+wut-x86_64-unknown-linux-gnu.tar.gz
 "
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -77,17 +78,38 @@ BEGIN {
     print
     next
   }
-  if ($1 == "url") {
+  if ($1 == "url" && $2 != ":stable") {
     sub(/\/v[0-9]+\.[0-9]+\.[0-9]+\//, "/v" version "/")
+    sub(/-unknown-linux-musl\.tar\.gz/, "-unknown-linux-gnu.tar.gz")
+    # Split the pre-Blood arm64 stanza once. Later updates see two
+    # already-indented URLs and replace their hashes independently.
+    if (/^      url .*aarch64-apple-darwin\.tar\.gz/) {
+      print "      on_sequoia :or_newer do"
+      blood_url = $0
+      sub(/darwin\.tar\.gz/, "darwin-blood.tar.gz", blood_url)
+      print "  " blood_url
+      print "        sha256 \"" hash["wut-aarch64-apple-darwin-blood.tar.gz"] "\""
+      print "      end"
+      print "      on_sonoma :or_older do"
+      arm_fallback = 1
+      $0 = "  " $0
+    }
     for (asset in hash) {
       if (index($0, asset) > 0) pending = asset
     }
+    if (pending == "") exit 1
     print
     next
   }
   if ($1 == "sha256" && pending != "") {
     sub(/"[^"]*"/, "\"" hash[pending] "\"")
     pending = ""
+    if (arm_fallback) {
+      print "  " $0
+      print "      end"
+      arm_fallback = 0
+      next
+    }
     print
     next
   }

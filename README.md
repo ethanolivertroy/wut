@@ -6,53 +6,47 @@ terminal. It uses Cerebras, Groq, Vercel AI Gateway, [OpenCode](#opencode), or a
 
 https://github.com/user-attachments/assets/2c1c2660-7630-4688-80a2-8beebeacf2c0
 
-## Build the Blood CLI
+## Build from source
 
-The [Blood implementation](blood/) builds a standalone `wut` executable. It shares
-config, saved credentials and session files with the Rust build. Both source
-builds support OpenCode. Published v0.0.6 predates these changes.
+[Blood](blood/) is the default build on Linux with glibc 2.34+ (x86-64 or
+ARM64) and Apple Silicon macOS 15+. The standalone executable shares config,
+credentials and saved sessions with the Rust build. Released v0.0.6 predates
+the Blood and OpenCode changes.
 
 Install [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19),
 Clang 16+ and the libcurl development headers. On Ubuntu 24.04, install
-`clang libcurl4-openssl-dev librsvg2-2`. On Apple Silicon macOS 15+, use
-Xcode Command Line Tools and optionally `brew install librsvg` for diagrams.
+`clang libcurl4-openssl-dev librsvg2-2`. On macOS, use Xcode Command Line
+Tools and optionally `brew install librsvg` for diagrams.
 
 ```sh
-cd blood
-blood pkg fetch
-blood build
-./wut --models
-./wut --set-key opencode
-./wut -m opencode:deepseek-v4.1-flash-fast "how do I find the process on port 3000?"
+(cd blood && blood pkg fetch)
+make
+./blood/wut --models
+make test      # Blood and offline CLI tests, requires Python 3
+make install   # defaults to ~/.local/bin/wut
+wut --set-key opencode
+wut -m opencode:deepseek-v4.1-flash-fast "how do I find the process on port 3000?"
 ```
 
 Blood handles the CLI, model protocol, workspace tools, settings, sessions,
-triage and display. The native bindings handle POSIX file and terminal
-operations, libcurl transport, and optional librsvg rasterization. On a
-compatible terminal, Blood's Mermaid layout produces Kitty graphics.
-Unsupported diagrams and missing librsvg fall back to source text.
+triage, interactive editing, display and release updates. Native bindings
+provide POSIX operations, libcurl transport and optional librsvg rasterization.
+Mermaid diagrams use Kitty graphics where supported and fall back to source
+text when rendering is unavailable. The Blood workspace reader rejects
+hard-linked files and resolves symlinks within the workspace.
 
-The Blood build is experimental. It uses a simpler line editor and Markdown
-renderer, rejects workspace symlinks and hard-linked files, and omits the
-release updater. Rebuild from source to update it. Cargo, npm, Homebrew
-and the shell installer continue to ship Rust while we verify platform and
-feature parity. Blood currently targets glibc Linux and Apple Silicon macOS.
-
-Run the offline checks from the `blood` directory after building.
-
-```sh
-blood check
-blood test --release
-WUT_BIN="$PWD/wut" python3 -m unittest discover -s ../tests
-```
+Starting with the next release, the shell installer and npm select Blood on
+the platforms above. Intel Macs, older macOS, older glibc and musl Linux use
+the Rust compatibility build. Use `WUT_RUNTIME=rust sh ./install.sh` to
+explicitly install it from a checkout, or `make rust` to build it with Cargo.
 
 ## Install
 
 Install with Cargo or npm:
 
 ```sh
-cargo install wut            # Rust 1.88 or newer
 npm install --global wut-cli # Node 18 or newer
+cargo install wut            # Rust implementation, Rust 1.88 or newer
 ```
 
 Homebrew installs a prebuilt binary on macOS or Linux:

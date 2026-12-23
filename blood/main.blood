@@ -10,9 +10,17 @@ pub extern service Native {
     fn kind(path: [u8]) -> i32 = "wut_kind"
     fn start(url: [u8], key: [u8], data: [u8], local: i32, timeout: i32, exa: i32) -> i32 = "wut_start"
     fn line(mut data: [u8]) -> i32 = "wut_line"
+    fn retry_ms() -> i32 = "wut_retry_ms"
+    fn pause(ms: i32) = "wut_pause"
+    fn output_failed() -> i32 = "wut_output_failed"
     fn status() -> i32 = "wut_status"
     fn finish() = "wut_end"
-    fn write(fd: i32, data: [u8]) = "wut_write"
+    fn release_json(mut buffer: [u8]) -> i32 = "wut_release_json"
+    fn install(version: [u8]) -> i32 = "wut_install"
+    fn refresh() -> i32 = "wut_refresh"
+    fn lock(path: [u8], wait: i32) -> i32 = "wut_lock"
+    fn unlock(fd: i32) = "wut_unlock"
+    fn write(fd: i32, data: [u8]) -> i32 = "wut_write"
     fn tty(fd: i32) -> i32 = "isatty"
     fn pid() -> i32 = "getpid"
     fn raw(enable: i32) -> i32 = "wut_raw"
@@ -27,8 +35,8 @@ pub struct Problem { message: str }
 
 pub fn problem(move s: str) -> Problem { Problem { message: move s } }
 
-pub fn out(s: str) needs { Native } { Native.write(1, s) }
-pub fn err(s: str) needs { Native } { Native.write(2, s) }
+pub fn out(s: str) needs { Native } { let _ = Native.write(1, s) }
+pub fn err(s: str) needs { Native } { let _ = Native.write(2, s) }
 
 pub fn clean(s: str) -> str {
     let b = Vec.new<u8>()
@@ -64,19 +72,23 @@ pub fn save(path: str, data: str, key: i32) needs { Native } fails { Problem } {
 pub fn run(args: Vec<str>) needs { Native, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Problem } {
     let opts = parse(args)?
     if opts.mode == "help" { out(HELP); return }
-    if opts.mode == "version" { out("0.0.6\n"); return }
+    if opts.mode == "version" { out("$VERSION\n"); return }
+    if opts.mode == "upgrade" { upgrade()?; return }
+    if opts.mode == "update" { refresh(); return }
     if opts.mode == "models" {
+        out("MODEL\tPROVIDER\tAPI KEY\tDEFAULT REASONING\n")
         for m in models() {
             let p = provider(m.provider)?
-            out("${m.id}\t${p.name}\t${p.key}\t${m.levels}\n")
+            out("${m.id}\t${p.name}\t${p.key}\t${m.effort}\n")
         }
         return
     }
     if opts.mode == "key" { setup(opts.provider)?; return }
     if opts.mode == "benchmark" { benchmark(opts)?; return }
+    let notice = pending_notice()
     let cfg = config()?
-    if opts.mode == "settings" { settings(mut cfg)?; return }
-    chat(opts, mut cfg)?
+    if opts.mode == "settings" { let _ = settings(mut cfg)? } else { chat(opts, mut cfg)? }
+    notify(notice)
 }
 
 pub fn main() -> u8 {
@@ -88,6 +100,7 @@ pub fn main() -> u8 {
                 return 1
             }
         }
+        if Native.output_failed() != 0 { err("wut: could not write output\n"); return 1 }
         0
     }
 }
@@ -122,23 +135,39 @@ pub fn chat(opts: Options, mut cfg: Config)
         s = prev.clone()
     }
     let m = selected(opts, cfg, s)?
+    let triage_state = Triage {}
     if s.agent.is_empty() { s.agent = m.provider.clone() }
     if !opts.question.is_empty() {
-        turn(mut s, cfg, m, opts.question, piped()?)?
+        turn(mut s, mut triage_state, cfg, m, opts.question, piped()?)?
         return
     }
-    if Native.tty(0) == 0 { fail problem("pass a question with piped input") }
-    for t in s.turns { out("> ${clean(t.user)}\n${clean(t.assistant)}\n") }
+    let _ = auth(provider(m.provider)?)?
+    if Native.tty(0) == 0 || Native.tty(2) == 0 {
+        let question = piped()?.trim()
+        if !question.is_empty() { turn(mut s, mut triage_state, cfg, m, question, "")? }
+        return
+    }
+    for t in s.turns {
+        err("> ${clean(t.user)}\n")
+        if Native.tty(1) == 0 { out("${t.assistant}\n") }
+        else {
+            let d = Display { terminal: true, graphics: images(), color: ansi(cfg.color) }
+            display(mut d, t.assistant, true)
+        }
+    }
     while true {
-        err("> ")
-        let line = read_line()
-        if line.is_empty() { break }
+        let .Some(input) = edit("> ", "", true)? else { break }
+        let line = input.trim()
+        if line.is_empty() { continue }
         if line == "/settings" {
-            settings(mut cfg)?
-            m = select(cfg.model, cfg.reasoning)?
+            m = settings(mut cfg, .Some(m.clone()))?
+            if !s.turns.is_empty() {
+                s.settings = .Some(Saved { model: .Some(m.id.clone()), reasoning: .Some(m.effort.clone()) })
+                persist(s)?
+            } else { s.agent = m.provider.clone() }
             continue
         }
-        if line.starts_with("/") { err("Unknown command. Use /settings\n"); continue }
-        turn(mut s, cfg, m, line, "") catch { Problem { message } => err("wut: ${clean(message)}\n") }
+        if line.starts_with("/settings ") { err("Use /settings without arguments\n"); continue }
+        turn(mut s, mut triage_state, cfg, m, line, "") catch { Problem { message } => err("wut: ${clean(message)}\n") }
     }
 }
