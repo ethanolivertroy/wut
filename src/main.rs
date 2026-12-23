@@ -182,8 +182,8 @@ fn list_models() -> Result<()> {
         output.push_str(&format!(
             "{}\t{}\t{}\t{}\n",
             model.id,
-            model.provider.name(),
-            model.provider.env_key(),
+            model.provider_name(),
+            model.env_key(),
             model.default_reasoning.unwrap_or("none")
         ));
     }

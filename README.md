@@ -94,7 +94,7 @@ If `type -a wut` shows an alias or shell function, update or remove that overrid
 
 New source builds default to **DeepSeek V4.1 Flash 1214 Fast** through
 [OpenCode Console](#opencode). Run `wut --set-key opencode`, set
-`OPENCODE_API_KEY`, or [use OpenCode Go with 1Password](#opencode-go-with-1password).
+`OPENCODE_API_KEY`, or [use OpenCode Go](#opencode-go).
 Published v0.0.6 still defaults to Cerebras.
 
 Other options include [Cerebras](https://cloud.cerebras.ai/), [Groq](https://console.groq.com/keys), or
@@ -214,9 +214,26 @@ in `wut --settings` to switch. OpenCode also offers `opencode:deepseek-v4.1-flas
 endpoint. wut leaves reasoning controls to OpenCode. The benchmark sends
 three inference requests that can incur usage charges.
 
-#### OpenCode Go with 1Password
+#### OpenCode Go
 
-For [OpenCode Go](https://opencode.ai/docs/console/go/), wut can read the key
+If you have an [OpenCode Go subscription](https://opencode.ai/docs/console/go/),
+choose **DeepSeek V4.1 Flash 1214 Fast (OpenCode Go)** in `wut --settings`.
+The `opencode-go:` prefix sends requests directly to Go, including when you
+saved the key with `wut --set-key opencode`. Use this option if the Console
+endpoint returns HTTP 402 because your pay-as-you-go balance is empty.
+
+```sh
+wut -m opencode-go:deepseek-v4.1-flash-fast "what is k8s?"
+wut -m opencode-go:deepseek-v4.1-flash "explain a Kubernetes service"
+```
+
+For these models wut checks `OPENCODE_GO_API_KEY`, then `OPENCODE_API_KEY`,
+then your saved OpenCode key, then the optional helper. Failures on Go never
+trigger a paid Console retry. Continuing a chat preserves the selected route.
+
+##### 1Password
+
+For Go, wut can read the key
 on demand from a private executable at `~/.local/libexec/wut-opencode-go`.
 For example, with the 1Password CLI signed in, put the following in that file,
 adjusting the absolute path to `op` and the vault reference for your account.
@@ -235,8 +252,7 @@ or session. A new invocation reads the current value again.
 
 For `opencode:` models, wut checks `OPENCODE_API_KEY` and the saved Console
 key first. If neither exists, it uses `OPENCODE_GO_API_KEY` or the helper.
-Go credentials use the Go endpoint with a stable conversation ID. A failed
-lookup or rejected Go key ends the request without a paid Console retry.
+Go requests include a stable conversation ID.
 
 ### Tinfoil local proxy
 
@@ -373,8 +389,10 @@ wut --benchmark --model groq:openai/gpt-oss-20b
 ```
 
 The benchmark writes JSON lines with `first_text_ms`, `total_ms`, and
-`output_chars`. Without `--model`, it tries the catalog and reports missing
-credentials or failed requests. Each request has a 15-second deadline.
+`output_chars`. Without `--model`, it skips the explicit Go variants to avoid duplicate
+requests for the same model. To benchmark your subscription, use
+`wut --benchmark -m opencode-go:deepseek-v4.1-flash-fast`. Each request
+has a 15-second deadline.
 
 The benchmark measures direct streaming inference without triage or workspace
 tools. First-text latency includes any reasoning before visible text;

@@ -6,8 +6,8 @@
   Keep Rust compatibility builds and share credentials, settings and sessions.
 - Default new chats to DeepSeek V4.1 Flash 1214 Fast through OpenCode Console.
   Set up a key with `wut --set-key opencode`. Saved model choices still apply.
-- Support OpenCode Go with `OPENCODE_GO_API_KEY` or a private credential
-  helper, including on-demand reads from 1Password.
+- Choose an `opencode-go:` model to use an OpenCode Go subscription with a
+  saved OpenCode key, an environment key or a private 1Password helper.
 - Add optional Tinfoil models through the official local proxy, separate hidden
   key setup and credentials, and loopback-only requests with custom port support.
 - Document how to upgrade an older binary when `--set-key` is unavailable and

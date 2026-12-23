@@ -80,6 +80,7 @@ pub fn run(args: Vec<str>) needs { Native, std.sys.Env, std.sys.Clock, std.sys.S
         out("MODEL\tPROVIDER\tAPI KEY\tDEFAULT REASONING\n")
         for m in models() {
             let p = provider(m.provider)?
+            if is_go(m) { p.name = "OpenCode Go"; p.key = "OPENCODE_GO_API_KEY" }
             out("${m.id}\t${p.name}\t${p.key}\t${m.effort}\n")
         }
         return
@@ -139,7 +140,7 @@ pub fn chat(opts: Options, mut cfg: Config)
     let triage_state = Triage {}
     if s.agent.is_empty() { s.agent = m.provider.clone() }
     let session_id = "wut-${session_hash(s.harness_session_id)}"
-    let access = auth(provider(m.provider)?, session_id)?
+    let access = auth(m, session_id)?
     if !opts.question.is_empty() {
         turn(mut s, mut triage_state, cfg, m, access, opts.question, piped()?)?
         return
@@ -164,7 +165,7 @@ pub fn chat(opts: Options, mut cfg: Config)
         if line == "/settings" {
             let next = settings(mut cfg, .Some(m.clone()))?
             if s.turns.is_empty() { s.agent = next.provider.clone() }
-            access = auth(provider(next.provider)?, session_id)?
+            access = auth(next, session_id)?
             m = move next
             if !s.turns.is_empty() {
                 s.settings = .Some(Saved { model: .Some(m.id.clone()), reasoning: .Some(m.effort.clone()) })

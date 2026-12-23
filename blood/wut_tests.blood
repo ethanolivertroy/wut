@@ -20,6 +20,21 @@ test "OpenCode Flash 1214 Fast uses the Console chat protocol" {
     assert (try select(m.id, "max")).is_err()
 }
 
+test "a saved OpenCode key follows the selected Go route" {
+    provide { Native, std.sys.Host } {
+        let m = select("opencode-go:deepseek-v4.1-flash-fast", "")?
+        let p = provider(m.provider)?
+        let access = access_for(m, "wut-123", "fixture-saved")?
+        assert access.go_session == "wut-123"
+        assert endpoint(p, !access.go_session.is_empty())? == "https://opencode.ai/inference/go/openai/v1/chat/completions"
+        let body = request(m, [], "", false)
+        assert std.json.Cursor.new(body).field("model")?.as_str()? == "deepseek-v4.1-flash-fast"
+        assert !body.contains("reasoning_effort")
+        let console = select("opencode:deepseek-v4.1-flash-fast", "")?
+        assert access_for(console, "wut-123", "fixture-saved")?.go_session.is_empty()
+    }
+}
+
 test "all provider defaults build valid requests" {
     for m in models() {
         let p = provider(m.provider)?
