@@ -24,7 +24,7 @@ make
 ./blood/wut --models
 make test      # Blood and offline CLI tests, requires Python 3
 make install   # defaults to ~/.local/bin/wut
-wut --set-key opencode
+wut --set-key opencode  # skip for OpenCode Go with a credential helper
 wut "how do I find the process on port 3000?"
 ```
 
@@ -93,8 +93,9 @@ new terminal. `wut use v0.0.6` asks a question; it does not switch versions.
 If `type -a wut` shows an alias or shell function, update or remove that override.
 
 New source builds default to **DeepSeek V4.1 Flash 1214 Fast** through
-[OpenCode Console](#opencode). Run `wut --set-key opencode` or set
-`OPENCODE_API_KEY`. Published v0.0.6 still defaults to Cerebras.
+[OpenCode Console](#opencode). Run `wut --set-key opencode`, set
+`OPENCODE_API_KEY`, or [use OpenCode Go with 1Password](#opencode-go-with-1password).
+Published v0.0.6 still defaults to Cerebras.
 
 Other options include [Cerebras](https://cloud.cerebras.ai/), [Groq](https://console.groq.com/keys), or
 [Vercel AI Gateway](https://vercel.com/ai-gateway). Save it with one of these
@@ -212,6 +213,30 @@ in `wut --settings` to switch. OpenCode also offers `opencode:deepseek-v4.1-flas
 `opencode:deepseek-v4.1-flash`. These use Console's OpenAI-compatible chat
 endpoint. wut leaves reasoning controls to OpenCode. The benchmark sends
 three inference requests that can incur usage charges.
+
+#### OpenCode Go with 1Password
+
+For [OpenCode Go](https://opencode.ai/docs/console/go/), wut can read the key
+on demand from a private executable at `~/.local/libexec/wut-opencode-go`.
+For example, with the 1Password CLI signed in, put the following in that file,
+adjusting the absolute path to `op` and the vault reference for your account.
+
+```sh
+#!/bin/sh
+exec /usr/bin/op read --no-newline 'op://Private/OpenCode Go/api key'
+```
+
+Set the helper's mode to `0700`. Keep it and its parent directories under
+your ownership, without symlinks or group or public write access. wut runs
+the helper from your home directory with no arguments, reads one key from
+its stdout, and discards stderr. The helper must exit successfully. wut keeps
+the result in memory for the chat and never writes it to a credential file
+or session. A new invocation reads the current value again.
+
+For `opencode:` models, wut checks `OPENCODE_API_KEY` and the saved Console
+key first. If neither exists, it uses `OPENCODE_GO_API_KEY` or the helper.
+Go credentials use the Go endpoint with a stable conversation ID. A failed
+lookup or rejected Go key ends the request without a paid Console retry.
 
 ### Tinfoil local proxy
 

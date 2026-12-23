@@ -5,6 +5,10 @@ test "OpenCode Flash 1214 Fast uses the Console chat protocol" {
     let p = provider(m.provider)?
     assert p.key == "OPENCODE_API_KEY"
     provide { std.sys.Host } { assert endpoint(p)? == "https://opencode.ai/inference/openai/v1/chat/completions" }
+    provide { std.sys.Host } {
+        assert endpoint(p, true)? == "https://opencode.ai/inference/go/openai/v1/chat/completions"
+        assert (try endpoint(provider("groq")?, true)).is_err()
+    }
     let body = request(m, [message("user", "say \"hello\"")], catalog(Plan {}), false)
     let doc = std.json.Cursor.new(body)
     assert valid_json(body)

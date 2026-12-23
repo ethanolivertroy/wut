@@ -35,7 +35,6 @@ pub fn state_dir() -> str needs { std.sys.Env } fails { Problem } {
 }
 
 // Preserve the v2 filenames so either binary can continue a chat.
-@overflow(wrap)
 pub fn session_file(s: Session) -> str fails { Problem } {
     if s.agent.is_empty() || s.agent.len() > 64 || s.harness_session_id.is_empty() { fail problem("invalid session ID") }
     for c in s.agent.chars() {
@@ -43,13 +42,18 @@ pub fn session_file(s: Session) -> str fails { Problem } {
             fail problem("invalid session agent")
         }
     }
+    "${s.agent}-${session_hash(s.harness_session_id)}.json"
+}
+
+@overflow(wrap)
+pub fn session_hash(id: str) -> str {
     let hash: u64 = 0xcbf29ce484222325
-    for i in 0..s.harness_session_id.len() {
-        hash = (hash ^ s.harness_session_id.byte(i).to_u64()) * 0x100000001b3
+    for i in 0..id.len() {
+        hash = (hash ^ id.byte(i).to_u64()) * 0x100000001b3
     }
     let b = std.bytes.Bytes.new()
     b.push_u64_be(hash)
-    "${s.agent}-${std.enc.hex_str(b.view_of())}.json"
+    std.enc.hex_str(b.view_of())
 }
 
 pub fn persist(s: Session) needs { Native, std.sys.Env } fails { Problem } {

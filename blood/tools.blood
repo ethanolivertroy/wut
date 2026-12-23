@@ -27,7 +27,7 @@ pub fn catalog(plan: Plan) -> str {
 
 pub fn allowed(path: str) -> bool {
     if path.starts_with("/") || path.contains("\u{0}") { return false }
-    let blocked: Vec<str> = ["..", ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".git", ".blood", "credentials", ".netrc", ".npmrc", ".pypirc", ".pgpass", ".git-credentials", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
+    let blocked: Vec<str> = ["..", ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".git", ".blood", "credentials", ".op.env", "wut-opencode-go", ".netrc", ".npmrc", ".pypirc", ".pgpass", ".git-credentials", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
     for s in std.text.ascii_lower_str(path).split("/") {
         if s.starts_with(".credentials.") || s.starts_with("credentials.tmp.") || s.starts_with(".wut-") { return false }
         if blocked.contains(s) || s.ends_with(".pem") || s.ends_with(".key") || s.ends_with(".p12") || s.ends_with(".pfx") { return false }

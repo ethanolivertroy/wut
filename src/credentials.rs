@@ -72,6 +72,77 @@ pub fn load(provider: Provider) -> Result<Option<String>> {
     load_at(&config_home()?, provider)
 }
 
+/// Only an owner-private helper at a fixed path can supply a Go key.
+/// Never interpret a command from a workspace, saved chat or model output.
+pub fn opencode_go() -> Result<Option<String>> {
+    use std::process::{Command, Stdio};
+    if let Ok(key) = std::env::var("OPENCODE_GO_API_KEY")
+        && !key.trim().is_empty()
+    {
+        return Ok(Some(validate(&key)?.to_owned()));
+    }
+    let Some(home) = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    else {
+        return Ok(None);
+    };
+    let failed = || {
+        Error::new(
+            "OpenCode Go credential helper failed",
+            "check ~/.local/libexec/wut-opencode-go and its permissions (0700)",
+        )
+    };
+    let helper = home.join(".local/libexec/wut-opencode-go");
+    let file = match fs::symlink_metadata(&helper) {
+        Ok(meta) => meta,
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(_) => return Err(failed()),
+    };
+    // SAFETY: geteuid has no arguments or failure case.
+    let uid = unsafe { libc::geteuid() };
+    if !file.is_file() || file.uid() != uid || file.nlink() != 1 || file.mode() & 0o7777 != 0o700 {
+        return Err(failed());
+    }
+    for dir in helper.ancestors().skip(1).take(2) {
+        let meta = fs::symlink_metadata(dir).map_err(|_| failed())?;
+        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
+            return Err(failed());
+        }
+    }
+    let mut child = Command::new(helper)
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|_| failed())?;
+    let mut bytes = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .unwrap()
+        .take((MAX_KEY_BYTES + 3) as u64)
+        .read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() > MAX_KEY_BYTES + 2 {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(failed());
+    }
+    if !child.wait().map_err(|_| failed())?.success() {
+        return Err(failed());
+    }
+    let key = std::str::from_utf8(&bytes).map_err(|_| failed())?;
+    Ok(Some(validate(key).map_err(|_| failed())?.to_owned()))
+}
+
 /// Validate without ever including token contents in a diagnostic.
 pub fn validate(key: &str) -> Result<&str> {
     let key = key.trim();

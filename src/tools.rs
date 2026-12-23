@@ -133,6 +133,8 @@ const SECRET_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".docker"];
 /// Files that hold credentials, matched case-insensitively.
 const SECRET_FILES: &[&str] = &[
     "credentials",
+    ".op.env",
+    "wut-opencode-go",
     ".netrc",
     ".npmrc",
     ".pypirc",

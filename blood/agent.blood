@@ -37,13 +37,13 @@ priv fn unwrap_result(text: str) -> str fails { std.json.Bad } {
     move value
 }
 
-priv fn repair_json(p: Provider, key: str, m: Model, question: str, draft: str) -> str
+priv fn repair_json(p: Provider, access: Access, m: Model, question: str, draft: str) -> str
     needs { Native, std.sys.Env, std.sys.Clock } fails { Problem } {
     let messages: Vec<str> = [
         message("system", "Convert the draft into the JSON value requested by the user, preserving types. Return an object with exactly one key, result, holding that value. No Markdown or prose."),
         message("user", "{\"request\":${quote(question)},\"draft\":${quote(draft)}}")
     ]
-    let a = stream(p, key, request(m, messages, "", true), false, 0)?
+    let a = stream(p, access, request(m, messages, "", true), false, 0)?
     let result = unwrap_result(a.content) ?? ""
     if !a.calls.is_empty() || !valid_json(result) { fail problem("could not produce valid JSON") }
     move result
@@ -59,10 +59,9 @@ priv fn system_prompt(cfg: Config) -> str needs { std.sys.Clock } {
     move prompt
 }
 
-pub fn ask(s: Session, mut state: Triage, cfg: Config, model: Model, question: str, input: str) -> Answer
+pub fn ask(s: Session, mut state: Triage, cfg: Config, model: Model, access: Access, question: str, input: str) -> Answer
     needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
     let p = provider(model.provider)?
-    let key = auth(p)?
     let json = json_only(question)
     let prompt = question.clone()
     if !input.is_empty() {
@@ -84,11 +83,11 @@ pub fn ask(s: Session, mut state: Triage, cfg: Config, model: Model, question: s
     let read = false
     for _ in 0..12 {
         let body = request(m, history, tools, false)
-        let a = stream(p, key, body, !json, 0, cfg.color)?
+        let a = stream(p, access, body, !json, 0, cfg.color)?
         if a.calls.is_empty() {
             if json {
                 let text = validated(a.content)
-                if text.is_empty() { text = repair_json(p, key, m, prompt, a.content)? }
+                if text.is_empty() { text = repair_json(p, access, m, prompt, a.content)? }
                 a.content = move text
                 let answer = if Native.tty(1) != 0 { terminal_json(a.content) } else { a.content.clone() }
                 out("$answer\n")
@@ -133,10 +132,10 @@ pub fn ask(s: Session, mut state: Triage, cfg: Config, model: Model, question: s
     fail problem("stopped after 12 tool rounds")
 }
 
-pub fn turn(mut s: Session, mut state: Triage, cfg: Config, model: Model, question: str, input: str)
+pub fn turn(mut s: Session, mut state: Triage, cfg: Config, model: Model, access: Access, question: str, input: str)
     needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
     let _ = Native.cancelled()
-    let a = ask(s, mut state, cfg, model, question, input)?
+    let a = ask(s, mut state, cfg, model, access, question, input)?
     if Native.output_failed() != 0 { fail problem("could not write answer") }
     if Native.cancelled() != 0 { fail problem("cancelled") }
     let size = if input.len() < 1024 { "${input.len()} bytes" } else { "${(input.len()+1023)/1024} KiB" }

@@ -121,7 +121,8 @@ static int header(const char *s) {
 
 // Do not retain pointers into borrowed Blood slices beyond this call.
 int wut_start(const char *url, size_t nu, const char *key, size_t nk,
-              const char *data, size_t n, int local, int timeout, int exa) {
+              const char *data, size_t n, int local, int timeout, int exa,
+              const char *session, size_t ns) {
     char address[4096], auth[4200];
     if (nu >= sizeof address || nk > 4096 || memchr(url, 0, nu)) return 0;
     for (size_t i = 0; i < nk; ++i) if (key[i] < 33 || key[i] > 126) return 0;
@@ -133,6 +134,13 @@ int wut_start(const char *url, size_t nu, const char *key, size_t nk,
     if (!pool || !(request = http.easy_init())) return 0;
     if (!header(auth) || !header("Content-Type: application/json") || !header("Expect:")) goto fail;
 #define SET(opt, value) if (http.easy_setopt(request, CURLOPT_##opt, value) != CURLE_OK) goto fail
+    if (ns) {
+        char id[160];
+        if (ns > 128 || memchr(session, 0, ns) || memchr(session, '\r', ns) || memchr(session, '\n', ns)) goto fail;
+        snprintf(id, sizeof id, "x-opencode-session: %.*s", (int)ns, session);
+        if (!header(id)) goto fail;
+        SET(USERAGENT, "wut/blood");
+    }
     SET(URL, address);
     SET(HTTPHEADER, headers);
     SET(POSTFIELDSIZE_LARGE, (curl_off_t)n);

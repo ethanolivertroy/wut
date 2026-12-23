@@ -245,7 +245,7 @@ class ProviderCliTests(unittest.TestCase):
         self.assertEqual(requests[0][2]["messages"][-1]["content"], "/etc/hosts perms?")
 
     def test_temporary_credentials_never_reach_the_model(self):
-        names = [".credentials.1.2.tmp", "Credentials.tmp.42", ".wut-123-456"]
+        names = [".credentials.1.2.tmp", "Credentials.tmp.42", ".wut-123-456", ".op.env", "wut-opencode-go"]
         root = Path(self.temporary.name) / "workspace"
         root.mkdir()
         for name in names:
@@ -393,6 +393,65 @@ class ProviderCliTests(unittest.TestCase):
                 self.assertIn("--set-key " + expected, result.stderr)
                 override = self.run_cli("-m", "groq:openai/gpt-oss-20b", "hello")
                 self.assertIn("--set-key groq", override.stderr)
+
+    def go_helper(self, command):
+        helper = Path(self.temporary.name) / ".local/libexec/wut-opencode-go"
+        helper.parent.mkdir(parents=True, exist_ok=True)
+        helper.write_text("#!/bin/sh\nset -eu\necho called >> \"$HOME/calls\"\n" + command + "\n")
+        helper.chmod(0o700)
+        return helper
+
+    def test_opencode_go_lookup_is_private_and_on_demand(self):
+        helper = self.go_helper('echo fixture-go >&2; echo fixture-go')
+        home = Path(self.temporary.name)
+        for arguments in [("--help",), ("--models",), ("-m", "gpt-oss-120b", "hello")]:
+            self.run_cli(*arguments)
+        self.assertFalse((home / "calls").exists())
+        # No prompt or stdin means authenticate the chat, then exit without inference.
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((home / "calls").read_text(), "called\n")
+        self.assertNotIn("fixture-go", result.stdout + result.stderr)
+        for path in home.rglob("*"):
+            if path.is_file() and path != helper:
+                self.assertNotIn(b"fixture-go", path.read_bytes())
+
+    def test_opencode_go_helper_cannot_override_explicit_keys(self):
+        self.go_helper("exit 1")
+        for variable in ("OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"):
+            self.environment[variable] = "fixture-env"
+            result = self.run_cli()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            del self.environment[variable]
+        home = Path(self.temporary.name)
+        folder = home / "wut"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        folder = folder / "opencode"
+        folder.mkdir(mode=0o700)
+        key = folder / "credentials"
+        key.write_text("fixture-saved")
+        key.chmod(0o600)
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((home / "calls").exists())
+
+    def test_opencode_go_helper_rejects_bad_output_and_untrusted_files(self):
+        for command in ["exit 1", "echo fixture-go; exit 1", "echo fixture-go; echo second",
+                        "echo fixture-go >&2", "printf '%05000d' 1"]:
+            with self.subTest(command=command):
+                helper = self.go_helper(command)
+                result = self.run_cli()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("OpenCode Go", result.stderr)
+                self.assertNotIn("fixture-go", result.stdout + result.stderr)
+        calls = Path(self.temporary.name) / "calls"
+        calls.unlink()
+        helper.chmod(0o755)
+        self.assertNotEqual(self.run_cli().returncode, 0)
+        helper.chmod(0o700)
+        helper.symlink_to(helper.rename(helper.with_name("another")))
+        self.assertNotEqual(self.run_cli().returncode, 0)
+        self.assertFalse(calls.exists())
 
     def test_opencode_uses_only_its_own_credentials(self):
         for name in ("AI_GATEWAY", "CEREBRAS", "GROQ", "TINFOIL"):

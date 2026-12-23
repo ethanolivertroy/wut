@@ -428,6 +428,7 @@ pub struct Outcome {
 
 pub struct Client {
     api_key: String,
+    go_session: Option<String>,
     base_url: String,
     provider: Provider,
     proxy_from_env: bool,
@@ -445,32 +446,45 @@ impl Client {
     pub fn for_provider_test(base_url: &str, provider: Provider) -> Self {
         Self {
             api_key: "test".to_owned(),
+            go_session: None,
             base_url: base_url.to_owned(),
             provider,
             proxy_from_env: false,
-            http: http_agent(false),
+            http: http_agent_with_timeout(None, false, false),
         }
     }
 
     pub fn new(model: &str) -> Result<Self> {
+        Self::for_session(model, &crate::new_session_id())
+    }
+
+    pub fn for_session(model: &str, session_id: &str) -> Result<Self> {
         let provider = require_model(model)?.provider;
+        let (api_key, go) = auth_key(provider)?;
         // The local proxy must never be routed through an environment HTTP proxy.
         let proxy_from_env = provider != Provider::Tinfoil;
         Ok(Self {
-            api_key: auth_key(provider)?,
-            base_url: if provider == Provider::Tinfoil {
+            api_key,
+            go_session: go.then(|| format!("wut-{}", crate::state::session_hash(session_id))),
+            base_url: if go {
+                "https://opencode.ai/inference/go/openai/v1".to_owned()
+            } else if provider == Provider::Tinfoil {
                 tinfoil_base_url(std::env::var_os("TINFOIL_PROXY_PORT").as_deref())?
             } else {
                 provider.base_url().to_owned()
             },
             provider,
             proxy_from_env,
-            http: http_agent(proxy_from_env),
+            http: http_agent_with_timeout(None, proxy_from_env, go),
         })
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.http = http_agent_with_timeout(Some(timeout), self.proxy_from_env);
+        self.http = http_agent_with_timeout(
+            Some(timeout),
+            self.proxy_from_env,
+            self.go_session.is_some(),
+        );
         self
     }
 
@@ -552,13 +566,24 @@ impl Client {
         body: Value,
         on_delta: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<Outcome> {
-        let response = self
+        let mut request = self
             .http
             .post(&format!("{}/chat/completions", self.base_url))
             .set("Authorization", &format!("Bearer {}", self.api_key))
-            .set("Content-Type", "application/json")
+            .set("Content-Type", "application/json");
+        if let Some(session) = &self.go_session {
+            request = request
+                .set("User-Agent", concat!("wut/", env!("CARGO_PKG_VERSION")))
+                .set("x-opencode-session", session);
+        }
+        let response = request
             .send_string(&body.to_string())
             .map_err(|error| {
+                if self.go_session.is_some()
+                    && let ureq::Error::Status(status, _) = &error
+                {
+                    return Error::new(format!("OpenCode Go HTTP {status}"), "check your OpenCode Go credential and subscription");
+                }
                 if self.provider == Provider::Tinfoil
                     && matches!(error, ureq::Error::Transport(_))
                 {
@@ -620,15 +645,15 @@ fn json_format_error() -> Error {
     )
 }
 
-fn http_agent(proxy_from_env: bool) -> ureq::Agent {
-    http_agent_with_timeout(None, proxy_from_env)
-}
-
-fn http_agent_with_timeout(timeout: Option<Duration>, proxy_from_env: bool) -> ureq::Agent {
+fn http_agent_with_timeout(
+    timeout: Option<Duration>,
+    proxy_from_env: bool,
+    go: bool,
+) -> ureq::Agent {
     let builder = ureq::AgentBuilder::new()
         .try_proxy_from_env(proxy_from_env)
         // Local clients (and test clients) must stay on their configured endpoint.
-        .redirects(if proxy_from_env { 5 } else { 0 })
+        .redirects(if proxy_from_env && !go { 5 } else { 0 })
         .timeout_connect(CONNECT_TIMEOUT)
         .timeout_read(READ_TIMEOUT);
     match timeout {
@@ -894,12 +919,21 @@ fn tool_call_limit_error() -> Error {
     )
 }
 
-fn auth_key(provider: Provider) -> Result<String> {
-    auth_key_from(
+fn auth_key(provider: Provider) -> Result<(String, bool)> {
+    let mut go = false;
+    let key = auth_key_from(
         provider,
         std::env::var_os(provider.env_key()).map(|value| value.to_string_lossy().into_owned()),
-        || crate::credentials::load(provider),
-    )
+        || {
+            let saved = crate::credentials::load(provider)?;
+            if saved.is_none() && provider == Provider::OpenCode {
+                go = true;
+                return crate::credentials::opencode_go();
+            }
+            Ok(saved)
+        },
+    )?;
+    Ok((key, go))
 }
 
 fn auth_key_from(

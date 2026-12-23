@@ -131,6 +131,7 @@ fn update_checks_enabled(mode: &cli::Mode) -> bool {
 }
 
 pub(crate) struct Settings {
+    session_id: String,
     model: Option<String>,
     reasoning: Option<String>,
     response_color: config::ResponseColor,
@@ -165,6 +166,9 @@ impl Settings {
         );
         let (model, reasoning) = cerebras::migrate_archived_model(model, reasoning);
         Self {
+            session_id: session
+                .map(|s| s.harness_session_id.clone())
+                .unwrap_or_else(new_session_id),
             model,
             reasoning,
             response_color: config.response_color(),
@@ -334,6 +338,7 @@ fn run_one_shot(
         settings.reasoning.as_deref(),
         instructions,
         history,
+        &settings.session_id,
     )?;
     run_turn(
         &mut agent,
@@ -479,6 +484,7 @@ fn open_agent(
         settings.reasoning.as_deref(),
         instructions,
         history,
+        &settings.session_id,
     )
 }
 
@@ -609,7 +615,7 @@ fn record_turn(
         saved,
         || {
             let provider = cerebras::provider_for_model(settings.model.as_deref());
-            state::Session::new(provider.id(), new_session_id(), cwd)
+            state::Session::new(provider.id(), settings.session_id.clone(), cwd)
         },
         state::Turn {
             user: question.to_owned(),

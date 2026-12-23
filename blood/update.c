@@ -17,7 +17,7 @@
 #endif
 
 // Embed the same checksum-verifying installer that is used for shell installs.
-// The embedded script checks the new executable for OpenCode support during key setup.
+// The embedded script skips key setup for users with an OpenCode Go helper.
 #ifdef __APPLE__
 #define START "_wut_installer"
 #else

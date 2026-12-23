@@ -23,12 +23,32 @@ pub fn valid_key(s: str) -> bool {
     true
 }
 
-pub fn auth(p: Provider) -> str needs { Native, std.sys.Env } fails { Problem } {
+// Keep credentials separate from the serializable config and chat history.
+pub struct Access {
+    key: str
+    go_session: str = ""
+}
+
+priv fn go_key() -> str needs { Native, std.sys.Env } fails { Problem } {
+    let key = env("OPENCODE_GO_API_KEY").trim()
+    if !key.is_empty() { return move key }
+    let bytes = std.bytes.Bytes.zeroed(4099)
+    let n = Native.go_helper(mut bytes.slice_mut(0, 4099))
+    if n == 0 { return "" }
+    if n < 0 { fail problem("OpenCode Go credential helper failed") }
+    let text = std.text.from_utf8_slice(bytes.view_of()[0..n.to_u64()]) ?? ""
+    if !valid_key(text.trim()) { fail problem("invalid OpenCode Go credential") }
+    text.trim()
+}
+
+pub fn auth(p: Provider, session: str) -> Access needs { Native, std.sys.Env } fails { Problem } {
     let key = env(p.key).trim()
     if key.is_empty() { key = load(key_path(p)?, 1, 4098)?.trim() }
+    let go = key.is_empty() && p.id == "opencode"
+    if go { key = go_key()? }
     if key.is_empty() { fail problem("no ${p.name} API key, set ${p.key} or run 'wut --set-key ${p.id}'") }
     if !valid_key(key) { fail problem("invalid ${p.name} API key") }
-    move key
+    Access { key: move key, go_session: if go { session.clone() } else { "" } }
 }
 
 pub fn choose(title: str, items: Vec<str>, deletable: bool = false, initial: u64 = 0) -> u64 needs { Native } fails { Problem } {

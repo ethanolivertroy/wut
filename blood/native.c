@@ -12,8 +12,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #ifdef __APPLE__
 #include <sys/acl.h>
+#include <sys/ioctl.h>
 #include <sys/random.h>
 #endif
 #include <termios.h>
@@ -56,7 +58,16 @@ int wut_cancelled(void) {
 }
 
 int wut_raw(int enable) {
-    if (!enable) return tcsetattr(0, TCSANOW, &original);
+    if (!enable) {
+        int status = tcsetattr(0, TCSANOW, &original);
+#ifdef __APPLE__
+        // Darwin sets PENDIN on return to canonical mode. Let the driver
+        // finish the transition without discarding buffered input.
+        int pending;
+        if (!status && (original.c_lflag & ICANON)) (void)ioctl(0, FIONREAD, &pending);
+#endif
+        return status;
+    }
     if (tcgetattr(0, &original)) return -1;
     struct termios mode = original;
     mode.c_lflag &= ~(ECHO | ICANON | ISIG | IEXTEN);
@@ -243,4 +254,49 @@ int wut_delete_session(const char *p, size_t n) {
         && s.st_uid == geteuid() && !unlinkat(dir, leaf, 0);
     close(dir);
     return ok;
+}
+
+// An opt-in per-user executable, never a command from a workspace or model.
+// Return 0 for absent, -1 for unsafe/failed, or the length of one bounded key.
+int wut_go_helper(unsigned char *out, size_t cap) {
+    const char *home = getenv("HOME");
+    if (!home || home[0] != '/') return 0;
+    char path[PATH_MAX], dir[PATH_MAX];
+    struct stat s;
+    if (snprintf(path, sizeof path, "%s/.local/libexec/wut-opencode-go", home) >= (int)sizeof path) return -1;
+    if (lstat(path, &s)) return errno == ENOENT || errno == ENOTDIR ? 0 : -1;
+    if (!S_ISREG(s.st_mode) || s.st_uid != geteuid() || s.st_nlink != 1 || (s.st_mode & 07777) != 0700) return -1;
+    strcpy(dir, path);
+    for (int i = 0; i < 2; i++) {
+        *strrchr(dir, '/') = 0;
+        if (lstat(dir, &s) || !S_ISDIR(s.st_mode) || s.st_uid != geteuid() || (s.st_mode & 0022)) return -1;
+    }
+    int fds[2];
+    if (pipe(fds)) return -1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(fds[0]);
+        int null = open("/dev/null", O_RDWR);
+        if (null < 0 || chdir(home) || dup2(null, 0) < 0 || dup2(null, 2) < 0 ||
+            dup2(fds[1], 1) < 0) _exit(1);
+        if (null > 2) close(null);
+        if (fds[1] > 2) close(fds[1]);
+        execl(path, path, (char *)NULL);
+        _exit(1);
+    }
+    close(fds[1]);
+    if (pid < 0) { close(fds[0]); return -1; }
+    size_t n = 0;
+    int eof = 0;
+    while (n < cap) {
+        ssize_t got = read(fds[0], out + n, cap - n);
+        if (got <= 0) { eof = got == 0; break; }
+        n += got;
+    }
+    close(fds[0]);
+    if (!eof) kill(pid, SIGKILL);
+    int status;
+    while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) return -1;
+    if (!eof || !n || !WIFEXITED(status) || WEXITSTATUS(status)) return -1;
+    return (int)n;
 }

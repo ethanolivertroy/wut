@@ -45,7 +45,7 @@ class CredentialsInstallerTests(unittest.TestCase):
         binary.chmod(0o700)
         self.invocations = self.root / "invocations"
         self.environment = {
-            "HOME": os.environ.get("HOME", "/nonexistent"),
+            "HOME": str(self.root),
             "PATH": os.environ["PATH"],
             "XDG_CONFIG_HOME": str(self.root / "config"),
             "WUT_TEST_INSTALL_DIR": str(self.install_directory),
@@ -173,6 +173,16 @@ class CredentialsInstallerTests(unittest.TestCase):
         code, output = self.run_interactive_setup()
         self.assertEqual(code, 0, output)
         self.assertEqual(self.invocations.read_text(), "--set-key cerebras\n")
+
+    def test_existing_go_helper_skips_setup_without_executing_it(self):
+        helper = self.root / ".local/libexec/wut-opencode-go"
+        helper.parent.mkdir(parents=True)
+        helper.write_text('#!/bin/sh\necho called > "$WUT_TEST_LOG"\n')
+        helper.chmod(0o700)
+        code, output = self.run_interactive_setup(answer=None)
+        self.assertEqual(code, 0, output)
+        self.assertNotIn(b"[y/N]", output)
+        self.assertFalse(self.invocations.exists())
 
     def test_existing_settings_skip_default_key_prompt(self):
         self.directory.parent.mkdir(parents=True)

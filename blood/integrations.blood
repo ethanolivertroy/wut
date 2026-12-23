@@ -3,7 +3,7 @@ namespace wut
 priv struct Response { status: i32, delay: i32 = 0, text: str = "" }
 
 priv fn post(url: str, key: str, body: str, timeout: i32, exa: i32) -> Response needs { Native } fails { Problem } {
-    if !valid_key(key) || Native.start(url, key, body, if url.starts_with("http://127.0.0.1:") { 1 } else { 0 }, timeout, exa) == 0 { fail problem("could not initialize request") }
+    if !valid_key(key) || Native.start(url, key, body, if url.starts_with("http://127.0.0.1:") { 1 } else { 0 }, timeout, exa, "") == 0 { fail problem("could not initialize request") }
     defer { Native.finish() }
     let bytes = std.bytes.Bytes.zeroed(1048576)
     let result = ""

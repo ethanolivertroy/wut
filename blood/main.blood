@@ -8,7 +8,8 @@ pub extern service Native {
     fn png(svg: [u8], mut data: [u8]) -> i32 = "wut_png"
     fn columns() -> i32 = "wut_columns"
     fn kind(path: [u8]) -> i32 = "wut_kind"
-    fn start(url: [u8], key: [u8], data: [u8], local: i32, timeout: i32, exa: i32) -> i32 = "wut_start"
+    fn go_helper(mut out: [u8]) -> i32 = "wut_go_helper"
+    fn start(url: [u8], key: [u8], data: [u8], local: i32, timeout: i32, exa: i32, go_session: [u8]) -> i32 = "wut_start"
     fn line(mut data: [u8]) -> i32 = "wut_line"
     fn retry_ms() -> i32 = "wut_retry_ms"
     fn pause(ms: i32) = "wut_pause"
@@ -137,14 +138,15 @@ pub fn chat(opts: Options, mut cfg: Config)
     let m = selected(opts, cfg, s)?
     let triage_state = Triage {}
     if s.agent.is_empty() { s.agent = m.provider.clone() }
+    let session_id = "wut-${session_hash(s.harness_session_id)}"
+    let access = auth(provider(m.provider)?, session_id)?
     if !opts.question.is_empty() {
-        turn(mut s, mut triage_state, cfg, m, opts.question, piped()?)?
+        turn(mut s, mut triage_state, cfg, m, access, opts.question, piped()?)?
         return
     }
-    let _ = auth(provider(m.provider)?)?
     if Native.tty(0) == 0 || Native.tty(2) == 0 {
         let question = piped()?.trim()
-        if !question.is_empty() { turn(mut s, mut triage_state, cfg, m, question, "")? }
+        if !question.is_empty() { turn(mut s, mut triage_state, cfg, m, access, question, "")? }
         return
     }
     for t in s.turns {
@@ -160,14 +162,17 @@ pub fn chat(opts: Options, mut cfg: Config)
         let line = input.trim()
         if line.is_empty() { continue }
         if line == "/settings" {
-            m = settings(mut cfg, .Some(m.clone()))?
+            let next = settings(mut cfg, .Some(m.clone()))?
+            if s.turns.is_empty() { s.agent = next.provider.clone() }
+            access = auth(provider(next.provider)?, session_id)?
+            m = move next
             if !s.turns.is_empty() {
                 s.settings = .Some(Saved { model: .Some(m.id.clone()), reasoning: .Some(m.effort.clone()) })
                 persist(s)?
-            } else { s.agent = m.provider.clone() }
+            }
             continue
         }
         if line.starts_with("/settings ") { err("Use /settings without arguments\n"); continue }
-        turn(mut s, mut triage_state, cfg, m, line, "") catch { Problem { message } => err("wut: ${clean(message)}\n") }
+        turn(mut s, mut triage_state, cfg, m, access, line, "") catch { Problem { message } => err("wut: ${clean(message)}\n") }
     }
 }

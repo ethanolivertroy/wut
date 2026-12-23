@@ -180,7 +180,8 @@ install_default_key() {
   help=$("$install_dir/wut" --help 2>/dev/null || true)
   case "$help" in
     *opencode*)
-      [ -z "${OPENCODE_API_KEY:-}" ] || return 0
+      [ -z "${OPENCODE_API_KEY:-}${OPENCODE_GO_API_KEY:-}" ] || return 0
+      [ ! -x "$HOME/.local/libexec/wut-opencode-go" ] || return 0
       provider=opencode
       label=OpenCode
       variable=OPENCODE_API_KEY
