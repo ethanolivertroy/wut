@@ -71,6 +71,8 @@ class ProviderCliTests(unittest.TestCase):
         self.assertIn("TINFOIL_API_KEY", result.stdout)
         self.assertIn("opencode:deepseek-v4.1-flash-fast", result.stdout)
         self.assertIn("OPENCODE_API_KEY", result.stdout)
+        self.assertIn("opencode-go:deepseek-v4.1-flash-fast\tOpenCode Go\tOPENCODE_GO_API_KEY", result.stdout)
+        self.assertNotIn("opencode-go:deepseek-v4.1-flash-ultra-fast", result.stdout)
         self.assertNotIn("gemma-4-31b", result.stdout)
 
     def proxy(self, responses):
@@ -434,6 +436,28 @@ class ProviderCliTests(unittest.TestCase):
         result = self.run_cli()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((home / "calls").exists())
+
+    def test_go_model_uses_saved_opencode_key_without_calling_helper(self):
+        self.go_helper("exit 1")
+        home = Path(self.temporary.name)
+        root = home / "wut"
+        root.mkdir(mode=0o700)
+        folder = root / "opencode"
+        folder.mkdir(mode=0o700)
+        key = folder / "credentials"
+        key.write_text("fixture-saved")
+        key.chmod(0o600)
+        model = "opencode-go:deepseek-v4.1-flash-fast"
+        config = root / "config.json"
+        config.write_text(json.dumps({
+            "version": 4, "model": model, "reasoning": "none", "response_color": "default",
+        }))
+        for args in [(), ("-m", model), ("-m", "opencode-go:deepseek-v4.1-flash")]:
+            result = self.run_cli(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("fixture-saved", result.stdout + result.stderr)
+        self.assertFalse((home / "calls").exists())
+        self.assertEqual(key.read_text(), "fixture-saved")
 
     def test_opencode_go_helper_rejects_bad_output_and_untrusted_files(self):
         for command in ["exit 1", "echo fixture-go; exit 1", "echo fixture-go; echo second",

@@ -59,6 +59,8 @@ macOS 15+. Other supported platforms use the Rust compatibility build.
 New chats in both builds default to DeepSeek V4.1 Flash 1214 Fast through
 OpenCode Console. Saved model selections take precedence. Run
 `wut --set-key opencode` or set `OPENCODE_API_KEY`, then try `wut "list open ports"`.
+To use a Go subscription with that key, choose **DeepSeek V4.1 Flash 1214 Fast
+(OpenCode Go)** in `wut --settings` or pass `-m opencode-go:deepseek-v4.1-flash-fast`.
 
 ## Tinfoil (upcoming)
 

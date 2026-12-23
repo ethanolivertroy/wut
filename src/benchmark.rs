@@ -14,7 +14,11 @@ const PROMPT: &str = "In one short sentence, explain what a terminal is. Do not 
 pub fn run(selected: Option<&str>, reasoning: Option<&str>) -> Result<()> {
     let models: Vec<&Model> = match selected {
         Some(id) => vec![cerebras::require_model(id)?],
-        None => cerebras::MODELS.iter().collect(),
+        // Avoid running the same API model twice unless Go is explicitly selected.
+        None => cerebras::MODELS
+            .iter()
+            .filter(|model| !model.is_go())
+            .collect(),
     };
     if reasoning == Some(crate::triage::AUTO_REASONING) {
         return Err(Error::usage(
@@ -32,7 +36,7 @@ pub fn run(selected: Option<&str>, reasoning: Option<&str>) -> Result<()> {
             Ok(client) => client.with_timeout(REQUEST_TIMEOUT),
             Err(error) => {
                 emit(
-                    &json!({"model": model.id, "provider": model.provider.name(), "status": "unavailable", "error": error.message()}),
+                    &json!({"model": model.id, "provider": model.provider_name(), "status": "unavailable", "error": error.message()}),
                 )?;
                 failed += 1;
                 continue;
@@ -47,7 +51,7 @@ pub fn run(selected: Option<&str>, reasoning: Option<&str>) -> Result<()> {
                 }
                 Err(error) => {
                     emit(
-                        &json!({"model": model.id, "provider": model.provider.name(), "sample": sample, "status": "error", "error": error.message()}),
+                        &json!({"model": model.id, "provider": model.provider_name(), "sample": sample, "status": "error", "error": error.message()}),
                     )?;
                     failed += 1;
                     break;
@@ -88,7 +92,7 @@ fn measure(client: &Client, model: &Model, effort: Option<&str>) -> Result<Value
         ));
     }
     Ok(json!({
-        "model": model.id, "provider": model.provider.name(), "status": "ok",
+        "model": model.id, "provider": model.provider_name(), "status": "ok",
         "reasoning": effort, "first_text_ms": first_text.map(|time| time.as_secs_f64() * 1000.0),
         "total_ms": start.elapsed().as_secs_f64() * 1000.0,
         "output_chars": outcome.content.chars().count(),

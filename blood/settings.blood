@@ -41,14 +41,23 @@ priv fn go_key() -> str needs { Native, std.sys.Env } fails { Problem } {
     text.trim()
 }
 
-pub fn auth(p: Provider, session: str) -> Access needs { Native, std.sys.Env } fails { Problem } {
-    let key = env(p.key).trim()
+pub fn auth(m: Model, session: str) -> Access needs { Native, std.sys.Env } fails { Problem } {
+    let p = provider(m.provider)?
+    let key = if is_go(m) { env("OPENCODE_GO_API_KEY").trim() } else { "" }
+    if key.is_empty() { key = env(p.key).trim() }
     if key.is_empty() { key = load(key_path(p)?, 1, 4098)?.trim() }
-    let go = key.is_empty() && p.id == "opencode"
-    if go { key = go_key()? }
+    access_for(m, session, move key)?
+}
+
+// A saved OpenCode key is valid for both plans. The selected model pins Go
+// even when we did not need the Go-specific credential helper.
+pub fn access_for(m: Model, session: str, move key: str) -> Access needs { Native, std.sys.Env } fails { Problem } {
+    let p = provider(m.provider)?
+    let use_helper = key.is_empty() && p.id == "opencode"
+    if use_helper { key = go_key()? }
     if key.is_empty() { fail problem("no ${p.name} API key, set ${p.key} or run 'wut --set-key ${p.id}'") }
     if !valid_key(key) { fail problem("invalid ${p.name} API key") }
-    Access { key: move key, go_session: if go { session.clone() } else { "" } }
+    Access { key: move key, go_session: if is_go(m) || use_helper { session.clone() } else { "" } }
 }
 
 pub fn choose(title: str, items: Vec<str>, deletable: bool = false, initial: u64 = 0) -> u64 needs { Native } fails { Problem } {

@@ -120,6 +120,15 @@ priv fn model(p: str, api: str, name: str, effort: str, levels: str) -> Model {
     Model { id: move id, name: name.clone(), provider: p.clone(), api: api.clone(), effort: effort.clone(), levels: levels.clone() }
 }
 
+// Both routes use the OpenCode wire format and the same saved key.
+pub fn is_go(m: Model) -> bool { m.id.starts_with("opencode-go:") }
+
+priv fn go_model(api: str, name: str) -> Model {
+    let m = model("opencode", api, name, "none", "none")
+    m.id = "opencode-go:$api"
+    move m
+}
+
 pub fn models() -> Vec<Model> {
     [
         model("cerebras", "gpt-oss-120b", "GPT OSS 120B", "low", "low medium high"),
@@ -136,7 +145,9 @@ pub fn models() -> Vec<Model> {
         model("tinfoil", "llama3-3-70b", "Llama 3.3 70B (Tinfoil)", "none", "none"),
         model("opencode", "deepseek-v4.1-flash-fast", "DeepSeek V4.1 Flash 1214 Fast (OpenCode)", "none", "none"),
         model("opencode", "deepseek-v4.1-flash-ultra-fast", "DeepSeek V4.1 Flash 1214 Ultra Fast (OpenCode)", "none", "none"),
-        model("opencode", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1214 (OpenCode)", "none", "none")
+        model("opencode", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1214 (OpenCode)", "none", "none"),
+        go_model("deepseek-v4.1-flash-fast", "DeepSeek V4.1 Flash 1214 Fast (OpenCode Go)"),
+        go_model("deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1214 (OpenCode Go)")
     ]
 }
 

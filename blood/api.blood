@@ -140,6 +140,9 @@ pub fn stream(p: Provider, access: Access, body: str, show: bool, timeout: i32, 
                 if status == 401 { fail problem("OpenCode Go rejected the API key (HTTP 401). Check your Go credential.") }
                 fail problem("OpenCode Go HTTP $status")
             }
+            if status == 402 && p.id == "opencode" {
+                fail problem("OpenCode HTTP 402. The Console endpoint uses your account balance. For a Go subscription choose OpenCode Go in wut --settings or use -m opencode-go:deepseek-v4.1-flash-fast.")
+            }
             if status >= 400 { fail problem("${p.name} HTTP $status ${detail(error).replace(access.key, "[redacted]")}") }
             if local == 1 { fail problem("Tinfoil local proxy unavailable, start 'tinfoil-proxy'") }
             fail problem("${p.name} stream ended before [DONE]")
@@ -177,11 +180,14 @@ pub fn benchmark(opts: Options) needs { Native, std.sys.Env, std.sys.Clock } fai
     if !opts.model.is_empty() { let _ = select(opts.model, opts.reasoning)? }
     let failed = false
     for item in models() {
+        // The Go variants share API model IDs. Benchmark them only on request.
+        if opts.model.is_empty() && is_go(item) { continue }
         if !opts.model.is_empty() && item.id != opts.model { continue }
         let m = select(item.id, opts.reasoning)?
         let p = provider(m.provider)?
+        if is_go(m) { p.name = "OpenCode Go" }
         let prefix = "{\"model\":${quote(m.id)},\"provider\":${quote(p.name)}"
-        let access = auth(p, "benchmark-${Native.pid()}-${std.sys.Clock.now()}") catch {
+        let access = auth(m, "benchmark-${Native.pid()}-${std.sys.Clock.now()}") catch {
             Problem { message } => {
                 out("$prefix,\"status\":\"unavailable\",\"error\":${quote(message)}}\n")
                 failed = true

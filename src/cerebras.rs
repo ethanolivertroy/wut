@@ -137,6 +137,22 @@ pub const MODELS: &[Model] = &[
         default_reasoning: Some("none"),
         levels: &["none"],
     },
+    Model {
+        id: "opencode-go:deepseek-v4.1-flash-fast",
+        provider: Provider::OpenCode,
+        name: "DeepSeek V4.1 Flash 1214 Fast (OpenCode Go)",
+        description: "OpenCode Go subscription · uses your OpenCode key",
+        default_reasoning: Some("none"),
+        levels: &["none"],
+    },
+    Model {
+        id: "opencode-go:deepseek-v4.1-flash",
+        provider: Provider::OpenCode,
+        name: "DeepSeek V4.1 Flash 1214 (OpenCode Go)",
+        description: "OpenCode Go subscription · uses your OpenCode key",
+        default_reasoning: Some("none"),
+        levels: &["none"],
+    },
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -210,11 +226,32 @@ pub struct Model {
 }
 
 impl Model {
+    pub fn is_go(&self) -> bool {
+        self.id.starts_with("opencode-go:")
+    }
+
+    pub fn provider_name(&self) -> &'static str {
+        if self.is_go() {
+            "OpenCode Go"
+        } else {
+            self.provider.name()
+        }
+    }
+
+    pub fn env_key(&self) -> &'static str {
+        if self.is_go() {
+            "OPENCODE_GO_API_KEY"
+        } else {
+            self.provider.env_key()
+        }
+    }
+
     pub fn api_id(&self) -> &'static str {
         self.id
             .strip_prefix("groq:")
             .or_else(|| self.id.strip_prefix("tinfoil:"))
             .or_else(|| self.id.strip_prefix("opencode:"))
+            .or_else(|| self.id.strip_prefix("opencode-go:"))
             .unwrap_or(self.id)
     }
 
@@ -459,8 +496,19 @@ impl Client {
     }
 
     pub fn for_session(model: &str, session_id: &str) -> Result<Self> {
-        let provider = require_model(model)?.provider;
-        let (api_key, go) = auth_key(provider)?;
+        let selected = require_model(model)?;
+        let (api_key, go_credential) = auth_key(selected)?;
+        Self::with_credentials(selected, session_id, api_key, go_credential)
+    }
+
+    fn with_credentials(
+        selected: &Model,
+        session_id: &str,
+        api_key: String,
+        go_credential: bool,
+    ) -> Result<Self> {
+        let provider = selected.provider;
+        let go = selected.is_go() || go_credential;
         // The local proxy must never be routed through an environment HTTP proxy.
         let proxy_from_env = provider != Provider::Tinfoil;
         Ok(Self {
@@ -583,6 +631,10 @@ impl Client {
                     && let ureq::Error::Status(status, _) = &error
                 {
                     return Error::new(format!("OpenCode Go HTTP {status}"), "check your OpenCode Go credential and subscription");
+                }
+                if self.provider == Provider::OpenCode && matches!(error, ureq::Error::Status(402, _)) {
+                    return Error::new("OpenCode HTTP 402. The Console endpoint uses your account balance.",
+                        "for a Go subscription choose OpenCode Go in wut --settings or use -m opencode-go:deepseek-v4.1-flash-fast");
                 }
                 if self.provider == Provider::Tinfoil
                     && matches!(error, ureq::Error::Transport(_))
@@ -919,11 +971,15 @@ fn tool_call_limit_error() -> Error {
     )
 }
 
-fn auth_key(provider: Provider) -> Result<(String, bool)> {
+fn auth_key(model: &Model) -> Result<(String, bool)> {
+    let provider = model.provider;
     let mut go = false;
+    let env_key = std::env::var_os(model.env_key())
+        .filter(|value| !value.to_string_lossy().trim().is_empty())
+        .or_else(|| std::env::var_os(provider.env_key()));
     let key = auth_key_from(
         provider,
-        std::env::var_os(provider.env_key()).map(|value| value.to_string_lossy().into_owned()),
+        env_key.map(|value| value.to_string_lossy().into_owned()),
         || {
             let saved = crate::credentials::load(provider)?;
             if saved.is_none() && provider == Provider::OpenCode {
@@ -1349,6 +1405,26 @@ mod tests {
         assert_eq!(body["stream"], true);
         assert!(body.get("reasoning_effort").is_none());
         assert!(body.get("include_reasoning").is_none());
+    }
+
+    #[test]
+    fn saved_opencode_key_routes_by_model_and_preserves_wire_id() {
+        let model = super::require_model("opencode-go:deepseek-v4.1-flash-fast").unwrap();
+        let client =
+            super::Client::with_credentials(model, "abc", "fixture".into(), false).unwrap();
+        assert_eq!(
+            client.base_url,
+            "https://opencode.ai/inference/go/openai/v1"
+        );
+        assert_eq!(client.go_session.as_deref(), Some("wut-e71fa2190541574b"));
+        let body = super::request_body(&[], &[], model.id, model.default_reasoning);
+        assert_eq!(body["model"], "deepseek-v4.1-flash-fast");
+        assert!(body.get("reasoning_effort").is_none());
+        let console = super::require_model("opencode:deepseek-v4.1-flash-fast").unwrap();
+        let client =
+            super::Client::with_credentials(console, "abc", "fixture".into(), false).unwrap();
+        assert_eq!(client.base_url, "https://opencode.ai/inference/openai/v1");
+        assert!(client.go_session.is_none());
     }
 
     #[test]
