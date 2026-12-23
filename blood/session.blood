@@ -1,0 +1,133 @@
+namespace wut
+
+@derive(std.Json)
+pub struct Turn {
+    user: str
+    assistant: str
+    reasoning: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Saved {
+    model: Option<str> = .None
+    reasoning: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Session {
+    version: u64 = 2
+    agent: str
+    harness_session_id: str
+    cwd: str
+    updated_at: u64
+    settings: Option<Saved> = .None
+    turns: Vec<Turn> = []
+}
+
+pub fn state_dir() -> str needs { std.sys.Env } fails { Problem } {
+    let dir = env("WUT_STATE_DIR")
+    if !dir.is_empty() { return "$dir/sessions" }
+    let base = env("XDG_STATE_HOME")
+    if !base.is_empty() { return "$base/wut/sessions" }
+    let home = env("HOME")
+    if home.is_empty() { fail problem("set HOME or XDG_STATE_HOME") }
+    "$home/.local/state/wut/sessions"
+}
+
+// Preserve the v2 filenames so either binary can continue a chat.
+pub fn session_file(s: Session) -> str fails { Problem } {
+    if s.agent.is_empty() || s.agent.len() > 64 || s.harness_session_id.is_empty() { fail problem("invalid session ID") }
+    for c in s.agent.chars() {
+        if !(c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 45 || c == 95) {
+            fail problem("invalid session agent")
+        }
+    }
+    "${s.agent}-${session_hash(s.harness_session_id)}.json"
+}
+
+@overflow(wrap)
+pub fn session_hash(id: str) -> str {
+    let hash: u64 = 0xcbf29ce484222325
+    for i in 0..id.len() {
+        hash = (hash ^ id.byte(i).to_u64()) * 0x100000001b3
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_u64_be(hash)
+    std.enc.hex_str(b.view_of())
+}
+
+pub fn persist(s: Session) needs { Native, std.sys.Env } fails { Problem } {
+    let data = std.json.encode(s)
+    if data.len() > 67108864 { fail problem("session exceeds 64 MiB") }
+    save("${state_dir()?}/${session_file(s)?}", data, 0)?
+}
+
+priv fn read_session(path: str) -> Session needs { Native } fails { Problem } {
+    let data = load(path, 0, 67108864)?
+    let s = std.json.decode<Session>(data) catch { std.json.Bad { .. } => fail problem("invalid session file") }
+    if s.version != 2 { fail problem("session version is not supported") }
+    let _ = session_file(s)?
+    move s
+}
+
+pub fn history(cwd: str, browse: bool) -> Option<Session> needs { Native, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let dir = state_dir()?
+    let sessions = Vec.new<Session>()
+    let latest: i64 = -9223372036854775807
+    let entries = std.sys.Fs.list(dir) ?? []
+    for entry in entries {
+        if !entry.name.ends_with(".json") { continue }
+        let s = read_session("$dir/${entry.name}") catch {
+            Problem { message } => { err("wut: skipped ${clean(message)}\n"); continue }
+        }
+        if browse { sessions.push(move s) }
+        else if s.cwd == cwd {
+            let stamp = (std.sys.Fs.lstat("$dir/${entry.name}") ?? continue).modified.ns
+            if stamp >= latest {
+                latest = stamp
+                sessions.clear()
+                sessions.push(move s)
+            }
+        }
+    }
+    sessions.sort_by { a, b => b.updated_at.cmp(a.updated_at) }
+    if !browse { return sessions.get_cloned(0) }
+    let items = Vec.new<str>()
+    for s in sessions {
+        let title = if s.turns.is_empty() { "" } else { s.turns[0].user.clone() }
+        items.push("${s.cwd} · ${clean(title)}")
+    }
+    if Native.tty(0) == 0 || Native.tty(1) == 0 || Native.tty(2) == 0 {
+        if items.is_empty() { out("No saved sessions.\n") }
+        for item in items { out("${clean(item)}\n") }
+        return .None
+    }
+    while !items.is_empty() {
+        let i = choose("Saved sessions · d to delete", items, true)?
+        if i <= items.len() { return sessions.get_cloned(i) }
+        let index = i - items.len() - 1
+        if choose("Delete this saved session?", ["Cancel", "Delete"])? == 1 {
+            let file = session_file(sessions[index])?
+            if Native.delete_session("$dir/$file") == 0 { fail problem("could not delete session") }
+            let _ = sessions.try_remove(index)
+            let _ = items.try_remove(index)
+        }
+    }
+    out("No saved sessions.\n")
+    .None
+}
+
+pub fn selected(opts: Options, cfg: Config, s: Session) -> Model fails { Problem } {
+    let id = cfg.model.clone()
+    let effort = cfg.reasoning.clone()
+    if s.settings is .Some(settings) {
+        if settings.model is .Some(name) { id = name.clone(); effort = "" }
+        if settings.reasoning is .Some(level) { effort = level.clone() }
+    }
+    if id == "gemma-4-31b" {
+        id = "gpt-oss-120b"
+        if effort == "none" { effort = "low" }
+    }
+    if !opts.model.is_empty() { id = opts.model.clone(); effort = "" }
+    select(id, fallback(opts.reasoning, effort))?
+}

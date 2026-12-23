@@ -369,7 +369,6 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{Config, ResponseColor};
-    use crate::cerebras;
     use crate::instructions::Instructions;
 
     fn load(value: Value) -> crate::error::Result<Config> {
@@ -379,7 +378,7 @@ mod tests {
     #[test]
     fn saved_config_loads_back_unchanged() {
         let mut config = Config::default();
-        config.set_model(Some(cerebras::default_model().to_owned()));
+        config.set_model(Some("gpt-oss-120b".to_owned()));
         config.set_reasoning(Some("high".to_owned()));
         config.set_response_color(ResponseColor::CatppuccinMauve);
         config.set_instructions(Instructions::Custom("be terse".to_owned()));
@@ -387,7 +386,7 @@ mod tests {
         assert_eq!(saved["version"], 4);
 
         let loaded = load(saved).unwrap();
-        assert_eq!(loaded.model(), Some(cerebras::default_model()));
+        assert_eq!(loaded.model(), Some("gpt-oss-120b"));
         assert_eq!(loaded.reasoning(), Some("high"));
         assert_eq!(loaded.response_color(), ResponseColor::CatppuccinMauve);
         assert_eq!(
@@ -455,7 +454,9 @@ mod tests {
     #[test]
     fn a_missing_model_uses_the_default() {
         let config = load(json!({"version": 4, "response_color": "default"})).unwrap();
-        assert_eq!(config.model(), Some(cerebras::default_model()));
+        assert_eq!(config.model(), Some("opencode:deepseek-v4.1-flash-fast"));
+        assert_eq!(config.model(), Config::default().model());
+        assert_eq!(Config::default().reasoning(), Some("none"));
         assert_eq!(config.reasoning(), None);
         assert_eq!(config.instructions(), &Instructions::Concise);
     }

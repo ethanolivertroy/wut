@@ -49,7 +49,7 @@ download_release_assets() {
   fi
 
   download "$release_url_base/$release_archive_name" \
-    "$release_destination/$release_archive_name"
+    "$release_destination/$release_archive_name" || return 1
   download "$release_url_base/$release_archive_name.sha256" \
     "$release_destination/$release_archive_name.sha256"
 }
@@ -67,6 +67,18 @@ detect_target() {
     *) error "unsupported architecture: $(uname -m)" ;;
   esac
 
+  if [ "${WUT_RUNTIME:-blood}" != rust ]; then
+    case "$os:$arch" in
+      unknown-linux-musl:*)
+        if getconf GNU_LIBC_VERSION 2>/dev/null | awk -F '[ .]' '$1=="glibc" && ($2>2 || ($2==2 && $3>=34)) { ok=1 } END { exit !ok }'; then
+          os=unknown-linux-gnu
+        fi
+        ;;
+      apple-darwin:aarch64)
+        if [ "$(uname -r | cut -d. -f1)" -ge 24 ]; then os=apple-darwin-blood; fi
+        ;;
+    esac
+  fi
   printf '%s-%s\n' "$arch" "$os"
 }
 
@@ -156,12 +168,33 @@ install_zsh_integration() {
   printf 'configured managed zsh punctuation support in %s\n' "$zshrc" >&2
 }
 
-install_cerebras_key() {
-  [ -z "${CEREBRAS_API_KEY:-}" ] || return 0
+install_default_key() {
   [ -n "${HOME:-}" ] || return 0
-
   config_home="${XDG_CONFIG_HOME:-"$HOME/.config"}"
-  credentials_dir="$config_home/wut"
+  wut_config="$config_home/wut"
+  [ ! -L "$wut_config" ] || error "credentials directory must not be a symlink"
+  # Existing settings may select another provider. Leave key setup to wut.
+  [ ! -f "${WUT_CONFIG:-$wut_config/config.json}" ] || return 0
+
+  # Older releases default to Cerebras and do not accept --set-key opencode.
+  help=$("$install_dir/wut" --help 2>/dev/null || true)
+  case "$help" in
+    *opencode*)
+      [ -z "${OPENCODE_API_KEY:-}${OPENCODE_GO_API_KEY:-}" ] || return 0
+      [ ! -x "$HOME/.local/libexec/wut-opencode-go" ] || return 0
+      provider=opencode
+      label=OpenCode
+      variable=OPENCODE_API_KEY
+      credentials_dir="$wut_config/opencode"
+      ;;
+    *)
+      [ -z "${CEREBRAS_API_KEY:-}" ] || return 0
+      provider=cerebras
+      label=Cerebras
+      variable=CEREBRAS_API_KEY
+      credentials_dir="$wut_config"
+      ;;
+  esac
   credentials="$credentials_dir/credentials"
   [ ! -L "$credentials_dir" ] || error "credentials directory must not be a symlink"
   [ ! -L "$credentials" ] || error "credentials file must not be a symlink"
@@ -169,31 +202,31 @@ install_cerebras_key() {
     error "credentials must be a regular file"
   fi
   if [ -s "$credentials" ]; then
-    printf '\nExisting Cerebras credentials were left unchanged; the installer does not validate or repair existing permissions.\n' >&2
+    printf '\nExisting %s credentials were left unchanged. The installer does not validate or repair existing permissions.\n' "$label" >&2
     return
   fi
 
   if [ ! -t 2 ] || [ ! -r /dev/tty ] || [ ! -w /dev/tty ]; then
-    printf '\nRun wut --set-key cerebras from a terminal to save your API key, or set CEREBRAS_API_KEY in the process environment.\n' >&2
+    printf '\nRun wut --set-key %s from a terminal to save your API key, or set %s in the process environment.\n' "$provider" "$variable" >&2
     return
   fi
 
-  if ! "$install_dir/wut" --help 2>/dev/null | grep -Fq -- '--set-key'; then
+  if ! printf '%s\n' "$help" | grep -Fq -- '--set-key'; then
     printf '\nThis wut version does not support built-in key setup. Export CEREBRAS_API_KEY, or upgrade to use wut --set-key cerebras.\n' >&2
     return
   fi
 
-  printf '\nSave a Cerebras API key in a private plaintext file (not encrypted)? [y/N] ' > /dev/tty
+  printf '\nSave your %s API key in a private plaintext file (not encrypted)? [y/N] ' "$label" > /dev/tty
   IFS= read -r answer < /dev/tty || answer=''
   case "$answer" in
     y | Y | yes | YES | Yes) ;;
     *)
-      printf 'You can run wut --set-key cerebras later, or set CEREBRAS_API_KEY.\n' >&2
+      printf 'You can run wut --set-key %s later, or set %s.\n' "$provider" "$variable" >&2
       return
       ;;
   esac
 
-  "$install_dir/wut" --set-key cerebras < /dev/tty > /dev/tty 2>&1
+  "$install_dir/wut" --set-key "$provider" < /dev/tty > /dev/tty 2>&1
 }
 
 main() {
@@ -243,19 +276,30 @@ main() {
     [ -f "$script_dir/Cargo.toml" ] &&
     grep -Eq '^name = "wut"$' "$script_dir/Cargo.toml" &&
     [ -f "$script_dir/src/main.rs" ]; then
-    cargo_bin="${CARGO:-}"
-    if [ -z "$cargo_bin" ] && [ -n "${HOME:-}" ] &&
-      [ -x "${CARGO_HOME:-"$HOME/.cargo"}/bin/cargo" ]; then
-      cargo_bin="${CARGO_HOME:-"$HOME/.cargo"}/bin/cargo"
-    fi
-    if [ -z "$cargo_bin" ]; then
-      require cargo
-      cargo_bin="cargo"
-    fi
-    printf 'building wut from %s...\n' "$script_dir" >&2
-    CARGO_TARGET_DIR="$temp_dir/target" "$cargo_bin" build \
-      --manifest-path "$script_dir/Cargo.toml" --locked --release
-    source_binary="$temp_dir/target/release/wut"
+    case "$(detect_target)" in
+      *-linux-gnu | *-darwin-blood)
+        blood_bin="${BLOOD:-blood}"
+        require "$blood_bin"
+        printf 'building wut with Blood from %s...\n' "$script_dir" >&2
+        (cd "$script_dir/blood" && BLOOD_CPU="${BLOOD_CPU:-generic}" "$blood_bin" build -o "$temp_dir/wut")
+        source_binary="$temp_dir/wut"
+        ;;
+      *)
+        cargo_bin="${CARGO:-}"
+        if [ -z "$cargo_bin" ] && [ -n "${HOME:-}" ] &&
+          [ -x "${CARGO_HOME:-"$HOME/.cargo"}/bin/cargo" ]; then
+          cargo_bin="${CARGO_HOME:-"$HOME/.cargo"}/bin/cargo"
+        fi
+        if [ -z "$cargo_bin" ]; then
+          require cargo
+          cargo_bin="cargo"
+        fi
+        printf 'building wut from %s...\n' "$script_dir" >&2
+        CARGO_TARGET_DIR="$temp_dir/target" "$cargo_bin" build \
+          --manifest-path "$script_dir/Cargo.toml" --locked --release
+        source_binary="$temp_dir/target/release/wut"
+        ;;
+    esac
     [ -f "$source_binary" ] || error "local build did not produce wut"
   else
     require uname
@@ -272,7 +316,15 @@ main() {
     unpacked="$temp_dir/unpacked"
 
     printf 'installing wut...\n' >&2
-    download_release_assets "$tag" "$archive_name" "$temp_dir" "$release_url"
+    # Releases before the Blood port have only the four compatibility assets.
+    # Never retry a failed verification with another binary.
+    if ! download_release_assets "$tag" "$archive_name" "$temp_dir" "$release_url"; then
+      fallback=$(WUT_RUNTIME=rust detect_target)
+      [ "$fallback" != "$target" ] || error "could not download $archive_name"
+      archive_name="wut-$fallback.tar.gz"
+      archive="$temp_dir/$archive_name"
+      download_release_assets "$tag" "$archive_name" "$temp_dir" "$release_url"
+    fi
     verify_checksum "$archive"
 
     mkdir -p "$unpacked"
@@ -300,7 +352,7 @@ main() {
   printf 'installed wut %s to %s\n' "$installed_version" "$install_dir/wut" >&2
 
   install_zsh_integration
-  install_cerebras_key
+  install_default_key
 
   case ":${PATH:-}:" in
     *":$install_dir:"*) ;;

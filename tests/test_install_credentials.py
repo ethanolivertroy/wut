@@ -14,14 +14,14 @@ import unittest
 
 INSTALLER = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
 FUNCTIONS = INSTALLER.rsplit('\nmain "$@"', 1)[0]
-COMMAND = FUNCTIONS + '\ninstall_dir="$WUT_TEST_INSTALL_DIR"\ninstall_cerebras_key\n'
+COMMAND = FUNCTIONS + '\ninstall_dir="$WUT_TEST_INSTALL_DIR"\ninstall_default_key\n'
 FAKE_BINARY = """#!/bin/sh
 case "$1" in
   --help)
-    printf '%s\\n' "${WUT_TEST_HELP:---set-key}"
+    printf '%s\\n' "${WUT_TEST_HELP:---set-key opencode}"
     ;;
   --set-key)
-    [ "$#" -eq 2 ] && [ "$2" = cerebras ] || exit 8
+    [ "$#" -eq 2 ] && [ "$2" = "${WUT_TEST_PROVIDER:-opencode}" ] || exit 8
     [ -t 0 ] && [ -t 1 ] && [ -t 2 ] || exit 9
     printf '%s\\n' "$*" > "$WUT_TEST_LOG"
     exit "${WUT_TEST_STATUS:-0}"
@@ -36,7 +36,7 @@ class CredentialsInstallerTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="wut-installer-test-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        self.directory = self.root / "config/wut"
+        self.directory = self.root / "config/wut/opencode"
         self.credentials = self.directory / "credentials"
         self.install_directory = self.root / "installed wut"
         self.install_directory.mkdir()
@@ -45,7 +45,7 @@ class CredentialsInstallerTests(unittest.TestCase):
         binary.chmod(0o700)
         self.invocations = self.root / "invocations"
         self.environment = {
-            "HOME": os.environ.get("HOME", "/nonexistent"),
+            "HOME": str(self.root),
             "PATH": os.environ["PATH"],
             "XDG_CONFIG_HOME": str(self.root / "config"),
             "WUT_TEST_INSTALL_DIR": str(self.install_directory),
@@ -109,7 +109,7 @@ class CredentialsInstallerTests(unittest.TestCase):
         target = self.root / "target"
         target.mkdir(mode=0o755)
         target.chmod(0o755)
-        self.directory.parent.mkdir()
+        self.directory.parent.mkdir(parents=True)
         self.directory.symlink_to(target, target_is_directory=True)
         result = self.run_setup()
         self.assertNotEqual(result.returncode, 0)
@@ -139,7 +139,7 @@ class CredentialsInstallerTests(unittest.TestCase):
         self.assertFalse(self.invocations.exists())
 
     def test_environment_key_is_not_saved(self):
-        self.environment["CEREBRAS_API_KEY"] = "fake-environment-key"
+        self.environment["OPENCODE_API_KEY"] = "fake-environment-key"
         result = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.directory.exists())
@@ -149,7 +149,7 @@ class CredentialsInstallerTests(unittest.TestCase):
     def test_noninteractive_setup_explains_command_without_creating_files(self):
         result = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("wut --set-key cerebras", result.stderr)
+        self.assertIn("wut --set-key opencode", result.stderr)
         self.assertFalse(self.directory.exists())
         self.assertFalse(self.invocations.exists())
 
@@ -157,15 +157,39 @@ class CredentialsInstallerTests(unittest.TestCase):
         code, output = self.run_interactive_setup()
         self.assertEqual(code, 0, output)
         self.assertIn(b"not encrypted", output)
-        self.assertEqual(self.invocations.read_text(), "--set-key cerebras\n")
+        self.assertEqual(self.invocations.read_text(), "--set-key opencode\n")
         # Only the binary owns credential input and storage now.
         self.assertFalse(self.directory.exists())
 
     def test_declining_setup_does_not_invoke_key_writer(self):
         code, output = self.run_interactive_setup(answer="n")
         self.assertEqual(code, 0, output)
-        self.assertIn(b"wut --set-key cerebras later", output)
+        self.assertIn(b"wut --set-key opencode later", output)
         self.assertFalse(self.directory.exists())
+        self.assertFalse(self.invocations.exists())
+
+    def test_pre_opencode_release_keeps_cerebras_setup(self):
+        self.environment.update(WUT_TEST_HELP="--set-key cerebras", WUT_TEST_PROVIDER="cerebras")
+        code, output = self.run_interactive_setup()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.invocations.read_text(), "--set-key cerebras\n")
+
+    def test_existing_go_helper_skips_setup_without_executing_it(self):
+        helper = self.root / ".local/libexec/wut-opencode-go"
+        helper.parent.mkdir(parents=True)
+        helper.write_text('#!/bin/sh\necho called > "$WUT_TEST_LOG"\n')
+        helper.chmod(0o700)
+        code, output = self.run_interactive_setup(answer=None)
+        self.assertEqual(code, 0, output)
+        self.assertNotIn(b"[y/N]", output)
+        self.assertFalse(self.invocations.exists())
+
+    def test_existing_settings_skip_default_key_prompt(self):
+        self.directory.parent.mkdir(parents=True)
+        (self.directory.parent / "config.json").write_text('{"model":"gpt-oss-120b"}')
+        code, output = self.run_interactive_setup(answer=None)
+        self.assertEqual(code, 0, output)
+        self.assertNotIn(b"[y/N]", output)
         self.assertFalse(self.invocations.exists())
 
     def test_older_binary_has_no_shell_key_writer_fallback(self):
@@ -181,7 +205,7 @@ class CredentialsInstallerTests(unittest.TestCase):
         self.environment["WUT_TEST_STATUS"] = "7"
         code, output = self.run_interactive_setup()
         self.assertEqual(code, 7, output)
-        self.assertEqual(self.invocations.read_text(), "--set-key cerebras\n")
+        self.assertEqual(self.invocations.read_text(), "--set-key opencode\n")
         self.assertFalse(self.directory.exists())
 
     def test_zsh_staging_does_not_follow_a_predictable_temporary_symlink(self):
@@ -197,7 +221,7 @@ install_zsh_integration
                                 capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(victim.read_text(), "untouched")
-        integration = self.directory / "zsh-integration.zsh"
+        integration = self.directory.parent / "zsh-integration.zsh"
         self.assertFalse(integration.is_symlink())
         self.assertIn("noglob", integration.read_text())
 

@@ -41,6 +41,7 @@ impl Agent {
         effort: Option<&str>,
         instructions: &Instructions,
         history: &[Turn],
+        session_id: &str,
     ) -> Result<Self> {
         let selected = cerebras::require_model(model.unwrap_or(cerebras::default_model()))?;
         if let Some(level) = effort {
@@ -63,7 +64,7 @@ impl Agent {
             messages.push(assistant);
         }
         Ok(Self {
-            client: Client::new(&model)?,
+            client: Client::for_session(&model, session_id)?,
             model,
             effort,
             auto_effort,

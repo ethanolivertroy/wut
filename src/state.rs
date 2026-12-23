@@ -337,12 +337,16 @@ fn file_key(agent: &str, harness_session_id: &str) -> Result<String> {
     if harness_session_id.is_empty() || harness_session_id.len() > 4_096 {
         return Err(invalid_session("missing or invalid provider session id"));
     }
+    Ok(format!("{agent}-{}", session_hash(harness_session_id)))
+}
+
+pub fn session_hash(harness_session_id: &str) -> String {
     let mut hash = 0xcbf29ce484222325_u64;
     for byte in harness_session_id.as_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    Ok(format!("{agent}-{hash:016x}"))
+    format!("{hash:016x}")
 }
 
 fn now() -> u64 {

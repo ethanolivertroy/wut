@@ -1,0 +1,14 @@
+Package {
+    name: "wut"
+    version: "0.0.6"
+    entry: "wut.main"
+    ffi: Ffi {
+        linux: Link { libs: ["dl"] }
+        symbols: ["wut_*", "isatty", "getpid"]
+        common: Link {
+            c_sources: ["native.c", "http.c", "image.c", "update.c"]
+        }
+    }
+    deps: [Dep { name: "mermaid", source: .Blood }, Dep { name: "regex", source: .Blood }]
+    toolchain: "0.0.19"
+}

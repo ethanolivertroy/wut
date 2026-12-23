@@ -16,16 +16,34 @@ const INSTALL_HINT =
   `install the standalone binary instead:\n` +
   `       curl -fsSL https://raw.githubusercontent.com/${REPOSITORY}/main/install.sh | sh`;
 
-const ASSETS = {
+const COMPATIBILITY = {
   'darwin arm64': 'wut-aarch64-apple-darwin.tar.gz',
   'darwin x64': 'wut-x86_64-apple-darwin.tar.gz',
   'linux arm64': 'wut-aarch64-unknown-linux-musl.tar.gz',
   'linux x64': 'wut-x86_64-unknown-linux-musl.tar.gz',
 };
 
-// Which release asset belongs on this machine.
-function assetFor(platform = process.platform, arch = process.arch) {
-  const asset = ASSETS[`${platform} ${arch}`];
+const ASSETS = {
+  ...COMPATIBILITY,
+  'darwin arm64': 'wut-aarch64-apple-darwin-blood.tar.gz',
+  'linux arm64': 'wut-aarch64-unknown-linux-gnu.tar.gz',
+  'linux x64': 'wut-x86_64-unknown-linux-gnu.tar.gz',
+};
+
+function supportsBlood(platform, glibc, kernel) {
+  if (platform === 'darwin') return Number(kernel.split('.')[0]) >= 24;
+  if (platform !== 'linux' || !glibc) return false;
+  const [major, minor] = glibc.split('.').map(Number);
+  return major > 2 || (major === 2 && minor >= 34);
+}
+
+function assetFor(platform = process.platform, arch = process.arch, blood = undefined) {
+  if (blood === undefined) {
+    blood = process.env.WUT_RUNTIME !== 'rust' && supportsBlood(
+      platform, process.report?.getReport()?.header.glibcVersionRuntime, os.release(),
+    );
+  }
+  const asset = (blood ? ASSETS : COMPATIBILITY)[`${platform} ${arch}`];
   if (!asset) {
     const error = new Error(`unsupported platform: ${platform}/${arch}`);
     error.hint = INSTALL_HINT;
@@ -44,7 +62,7 @@ function cacheRoot() {
   const base =
     process.env.WUT_NPM_CACHE_DIR ||
     path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'wut-npm');
-  return base;
+  return process.env.WUT_RUNTIME === 'rust' ? path.join(base, 'rust') : base;
 }
 
 function binaryPath(version = VERSION, target = cacheRoot()) {
@@ -199,6 +217,7 @@ module.exports = {
   ASSETS,
   VERSION,
   assetFor,
+  supportsBlood,
   binaryPath,
   cacheRoot,
   downloadBinary,

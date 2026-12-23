@@ -1,0 +1,181 @@
+namespace wut
+
+priv struct Editor {
+    text: str
+    pos: u64
+    row: u64 = 0
+    dismissed: bool = false
+}
+
+priv fn replace_span(mut e: Editor, start: u64, end: u64, value: str) {
+    let line = e.text[0..start].clone()
+    line.push(value)
+    line.push(e.text[end..e.text.len()])
+    e.text = move line
+    e.pos = start + value.len()
+}
+
+priv fn previous(e: Editor) -> u64 {
+    if e.pos == 0 { 0 } else { std.text.prev_grapheme(e.text, e.pos) }
+}
+
+priv fn following(e: Editor) -> u64 {
+    if e.pos == e.text.len() { e.pos } else { std.text.next_grapheme(e.text, e.pos) }
+}
+
+priv fn delete_word(mut e: Editor) {
+    let start = e.pos
+    let word = false
+    while start > 0 {
+        let before = std.text.prev_grapheme(e.text, start)
+        let space = e.text[before..start].trim().is_empty()
+        if word && space { break }
+        word = !space
+        start = before
+    }
+    let end = e.pos
+    replace_span(mut e, start, end, "")
+}
+
+priv fn sequence() -> str needs { Native } {
+    let c = Native.byte(80)
+    if c == 127 || c == 8 { return "word" }
+    if c == 13 || c == 10 { return "newline" }
+    if c != 91 && c != 79 { return "" }
+    let bytes = Vec.new<u8>()
+    for _ in 0..16 {
+        let next = Native.byte(80)
+        if next < 32 || next > 126 { break }
+        bytes.push(next.to_u8())
+        if next >= 64 { break }
+    }
+    std.text.from_utf8(bytes) ?? ""
+}
+
+priv fn paste() -> str needs { Native } {
+    let bytes = Vec.new<u8>()
+    let end = "\u{1b}[201~"
+    let matched: u64 = 0
+    while true {
+        let b = Native.byte(-1)
+        if b < 0 { return "" }
+        if b.to_u8() == end.byte(matched) {
+            matched += 1
+            if matched == end.len() { break }
+        } else {
+            if matched > 0 { bytes.push_str(end[0..matched]); matched = 0 }
+            bytes.push(b.to_u8())
+        }
+        // Drain the entire paste even when oversized. Its remaining newlines
+        // must never become commands at the next prompt.
+        if bytes.len() > 1048576 {
+            while true {
+                let b = Native.byte(-1)
+                if b < 0 { return "" }
+                if b.to_u8() == end.byte(matched) {
+                    matched += 1
+                    if matched == end.len() { return "" }
+                } else { matched = 0 }
+            }
+        }
+    }
+    clean((std.text.from_utf8(bytes) ?? "").replace("\r\n", "\n").replace("\r", "\n")).replace("\t", "    ")
+}
+
+priv fn utf8(first: i32) -> str needs { Native } {
+    let bytes: Vec<u8> = [first.to_u8()]
+    let len: u64 = if first < 128 { 1 } else if first < 224 { 2 } else if first < 240 { 3 } else { 4 }
+    while bytes.len() < len {
+        let b = Native.byte(200)
+        if b < 128 || b >= 192 { return "" }
+        bytes.push(b.to_u8())
+    }
+    clean(std.text.from_utf8(bytes) ?? "")
+}
+
+priv fn redraw(mut e: Editor, prompt: str, suggest: bool) needs { Native } {
+    let columns = std.num.max(8, Native.columns().to_u64())
+    let view = "\r"
+    if e.row > 0 { view.push("\u{1b}[${e.row}A") }
+    view.push("\u{1b}[J$prompt${e.text}")
+    let row: u64 = 0
+    let col = std.text.str_width(prompt)
+    let target: u64 = 0
+    let x = col
+    let i: u64 = 0
+    while i < e.text.len() {
+        let end = std.text.next_grapheme(e.text, i)
+        if e.text.byte(i) == 10 {
+            row += 1
+            col = 0
+        } else {
+            let width = std.text.str_width(e.text[i..end])
+            if col + width > columns { row += 1; col = 0 }
+            col += width
+            if col >= columns { row += 1; col = 0 }
+        }
+        if end <= e.pos { target = row; x = col }
+        i = end
+    }
+    if col == 0 && !e.text.is_empty() && !e.text.ends_with("\n") { view.push("\n") }
+    if suggest { view.push("\n\u{1b}[2m/settings   change settings\u{1b}[0m"); row += 1 }
+    if row > target { view.push("\u{1b}[${row-target}A") }
+    view.push("\u{1b}[${x+1}G")
+    e.row = target
+    err(view)
+}
+
+pub fn edit(prompt: str, initial: str, commands: bool) -> Option<str> needs { Native } fails { Problem } {
+    if Native.raw(1) != 0 { fail problem("could not enter terminal input mode") }
+    defer {
+        err("\u{1b}[?2004l")
+        let _ = Native.raw(0)
+    }
+    err("\u{1b}[?2004h")
+    let text = clean(initial)
+    let e = Editor { text: text.clone(), pos: text.len() }
+    while true {
+        let suggest = commands && !e.dismissed && e.text.starts_with("/") && "/settings".starts_with(e.text)
+        redraw(mut e, prompt, suggest)
+        let b = Native.byte(-1)
+        if b < 0 || ((b == 3 || b == 4) && e.text.is_empty()) { err("\n"); return .None }
+        let seq = if b == 27 { sequence() } else { "" }
+        let at = e.pos
+        e.dismissed = false
+        if b == 13 || b == 10 || (b == 9 && suggest) {
+            if suggest { e.text = "/settings" }
+            e.pos = e.text.len()
+            redraw(mut e, prompt, false)
+            if b == 9 { continue }
+            err("\n")
+            return .Some(e.text.clone())
+        }
+        if b == 3 { e.text = ""; e.pos = 0 }
+        else if b == 1 || seq == "H" || seq == "1~" { e.pos = 0 }
+        else if b == 5 || seq == "F" || seq == "4~" { e.pos = e.text.len() }
+        else if b == 23 || seq == "word" { delete_word(mut e) }
+        else if b == 21 { replace_span(mut e, 0, at, "") }
+        else if b == 11 { replace_span(mut e, at, e.text.len(), "") }
+        else if b == 8 || b == 127 { replace_span(mut e, previous(e), at, "") }
+        else if b == 4 || seq == "3~" { replace_span(mut e, at, following(e), "") }
+        else if seq == "D" { e.pos = previous(e) }
+        else if seq == "C" { e.pos = following(e) }
+        else if seq == "200~" { replace_span(mut e, at, at, paste()) }
+        else if seq == "newline" || seq == "13;2u" || seq == "13;3u" { replace_span(mut e, at, at, "\n") }
+        else if b == 27 && seq.is_empty() {
+            if !commands { err("\n"); return .None }
+            e.dismissed = true
+        } else if b >= 32 { replace_span(mut e, at, at, utf8(b)) }
+    }
+    .None
+}
+
+test "editor removes whole graphemes and words" {
+    let e = Editor { text: "hi café", pos: 8 }
+    assert previous(e) == 6
+    delete_word(mut e)
+    assert e.text == "hi "
+    replace_span(mut e, 3, 3, "λ")
+    assert e.pos == 5
+    assert e.text == "hi λ"
+}

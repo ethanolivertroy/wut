@@ -23,6 +23,15 @@ jobs:
             matrix:
                 include:
                     - runner: ubuntu-24.04
+                      target: x86_64-unknown-linux-gnu
+                      blood: true
+                    - runner: ubuntu-24.04-arm
+                      target: aarch64-unknown-linux-gnu
+                      blood: true
+                    - runner: macos-15
+                      target: aarch64-apple-darwin-blood
+                      blood: true
+                    - runner: ubuntu-24.04
                       target: x86_64-unknown-linux-musl
                     - runner: ubuntu-24.04-arm
                       target: aarch64-unknown-linux-musl
@@ -32,7 +41,8 @@ jobs:
                       target: aarch64-apple-darwin
 
         env:
-            MACOSX_DEPLOYMENT_TARGET: "11.0"
+            MACOSX_DEPLOYMENT_TARGET: ${{ matrix.blood && '15.0' || '11.0' }}
+            BLOOD_CPU: generic
 
         steps:
             - uses: actions/checkout@v6
@@ -45,18 +55,41 @@ jobs:
               run: |
                   crate_version="$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)"
                   [[ "$crate_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+                  if [ -f blood/package.blood ]; then
+                    grep -Fx "    version: \"$crate_version\"" blood/package.blood
+                    grep -Fx "pub const VERSION: str = \"$crate_version\"" blood/update.blood
+                  fi
                   if [ -n "$EXPECTED_TAG" ]; then
                     test "$EXPECTED_TAG" = "v$crate_version"
                   else
                     # Historical tags set the npm version during publishing.
                     python3 -c 'import json, sys; assert json.load(open("npm/package.json"))["version"] == sys.argv[1], "npm and crate versions differ"' "$crate_version"
                   fi
+            - name: Install Blood dependencies
+              if: matrix.blood && hashFiles('blood/package.blood') != ''
+              run: |
+                  if [ "$RUNNER_OS" = Linux ]; then
+                    sudo apt-get update
+                    sudo apt-get install -y clang libcurl4-openssl-dev librsvg2-2
+                    echo "WUT_TEST_IMAGES=1" >> "$GITHUB_ENV"
+                  fi
+                  curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/2d107f137191b2c89b36998034017627a48fbf34/tools/install/install.sh -o "$RUNNER_TEMP/install-blood.sh"
+                  sh "$RUNNER_TEMP/install-blood.sh" --version 0.0.19
+                  echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+            - name: Build and test the default CLI
+              if: matrix.blood && hashFiles('blood/package.blood') != ''
+              run: |
+                  (cd blood && blood pkg fetch && blood check && blood test --release)
+                  make
+                  mkdir -p "target/${{ matrix.target }}/release"
+                  cp blood/wut "target/${{ matrix.target }}/release/wut"
             - name: Install release Rust
+              if: ${{ !matrix.blood }}
               run: |
                   rustup toolchain install "$RUST_VERSION" --profile minimal --target "${{ matrix.target }}"
                   rustup default "$RUST_VERSION"
             - name: Install musl linker
-              if: runner.os == 'Linux'
+              if: runner.os == 'Linux' && !matrix.blood
               shell: bash
               run: |
                   sudo apt-get update
@@ -74,10 +107,14 @@ jobs:
                       ;;
                   esac
             - name: Test
+              if: ${{ !matrix.blood }}
               run: cargo test --locked --target "${{ matrix.target }}"
             - name: Build
+              if: ${{ !matrix.blood }}
               run: cargo build --locked --release --target "${{ matrix.target }}"
             - name: Package
+              id: package
+              if: ${{ !matrix.blood || hashFiles('blood/package.blood') != '' }}
               shell: bash
               run: |
                   target="${{ matrix.target }}"
@@ -95,11 +132,12 @@ jobs:
                   printf '%s\n' LICENSE README.md wut | diff - "$RUNNER_TEMP/archive-contents"
             - name: Test packaged CLI and credential installer
               # Older release tags predate these CLI options and Python tests.
-              if: inputs.tag == ''
+              if: steps.package.outcome == 'success' && (inputs.tag == '' || matrix.blood)
               run: |
                   "$RUNNER_TEMP/package/wut" --models | grep -F "groq:openai/gpt-oss-20b"
                   WUT_TEST_BINARY="$RUNNER_TEMP/package/wut" python3 -m unittest discover -s tests -p 'test_*.py'
             - uses: actions/upload-artifact@v7
+              if: steps.package.outcome == 'success'
               with:
                   name: release-${{ matrix.target }}
                   path: dist/*

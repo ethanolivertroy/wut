@@ -83,10 +83,18 @@ function publishRelease({ tamper = false } = {}) {
 }
 
 test('maps platforms to release assets', () => {
-  assert.equal(release.assetFor('darwin', 'arm64'), 'wut-aarch64-apple-darwin.tar.gz');
+  assert.equal(release.assetFor('darwin', 'arm64', false), 'wut-aarch64-apple-darwin.tar.gz');
   assert.equal(release.assetFor('darwin', 'x64'), 'wut-x86_64-apple-darwin.tar.gz');
-  assert.equal(release.assetFor('linux', 'arm64'), 'wut-aarch64-unknown-linux-musl.tar.gz');
-  assert.equal(release.assetFor('linux', 'x64'), 'wut-x86_64-unknown-linux-musl.tar.gz');
+  assert.equal(release.assetFor('linux', 'arm64', false), 'wut-aarch64-unknown-linux-musl.tar.gz');
+  assert.equal(release.assetFor('linux', 'x64', false), 'wut-x86_64-unknown-linux-musl.tar.gz');
+  assert.equal(release.assetFor('linux', 'arm64', true), 'wut-aarch64-unknown-linux-gnu.tar.gz');
+  assert.equal(release.assetFor('linux', 'x64', true), 'wut-x86_64-unknown-linux-gnu.tar.gz');
+  assert.equal(release.assetFor('darwin', 'arm64', true), 'wut-aarch64-apple-darwin-blood.tar.gz');
+  assert.equal(release.supportsBlood('linux', undefined), false);
+  assert.equal(release.supportsBlood('linux', '2.33'), false);
+  assert.equal(release.supportsBlood('linux', '2.34'), true);
+  assert.equal(release.supportsBlood('darwin', undefined, '23.6'), false);
+  assert.equal(release.supportsBlood('darwin', undefined, '24.0'), true);
   assert.throws(() => release.assetFor('win32', 'x64'), /unsupported platform/);
   assert.throws(() => release.assetFor('linux', 'ia32'), /unsupported platform/);
 });
@@ -113,6 +121,20 @@ test('downloads, verifies, unpacks, and runs the binary', async () => {
   const run = spawnSync(binary, ['--version'], { encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout.trim(), VERSION_TEXT);
+});
+
+test('explicit Rust selection has a separate cache', () => {
+  const prior = process.env.WUT_RUNTIME;
+  try {
+    delete process.env.WUT_RUNTIME;
+    const standard = release.binaryPath();
+    process.env.WUT_RUNTIME = 'rust';
+    assert.notEqual(release.binaryPath(), standard);
+    assert.equal(release.assetFor(), release.assetFor(process.platform, process.arch, false));
+  } finally {
+    if (prior === undefined) delete process.env.WUT_RUNTIME;
+    else process.env.WUT_RUNTIME = prior;
+  }
 });
 
 test('reuses the cached binary without re-downloading', async () => {

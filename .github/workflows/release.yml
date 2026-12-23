@@ -38,6 +38,9 @@ jobs:
             contents: write
 
         steps:
+            - uses: actions/checkout@v6
+              with:
+                  ref: ${{ env.TAG }}
             - uses: actions/download-artifact@v8
               with:
                   pattern: release-*
@@ -46,7 +49,9 @@ jobs:
             - name: Create checksums
               shell: bash
               run: |
-                  test "$(find dist -maxdepth 1 -name 'wut-*.tar.gz' | wc -l)" -eq 4
+                  expected=4
+                  if [ -f blood/package.blood ]; then expected=7; fi
+                  test "$(find dist -maxdepth 1 -name 'wut-*.tar.gz' | wc -l)" -eq "$expected"
                   cd dist
                   for archive in wut-*.tar.gz; do
                     sha256sum "$archive" > "$archive.sha256"

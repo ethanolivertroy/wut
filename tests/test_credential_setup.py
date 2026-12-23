@@ -13,7 +13,7 @@ import unittest
 
 BINARY = Path(os.environ.get(
     "WUT_TEST_BINARY", os.environ.get(
-        "WUT_BIN", str(Path(__file__).resolve().parents[1] / "target/debug/wut")
+        "WUT_BIN", str(Path(__file__).resolve().parents[1] / "blood/wut")
     )
 )).resolve()
 
@@ -111,7 +111,7 @@ class CredentialSetupTests(unittest.TestCase):
         return output
 
     def test_hidden_entry_and_backspace_save_each_provider_privately(self):
-        for provider in ("cerebras", "groq", "ai-gateway", "tinfoil"):
+        for provider in ("cerebras", "groq", "ai-gateway", "tinfoil", "opencode"):
             with self.subTest(provider=provider):
                 output = self.enter_key(provider, b"fixture-hidden-X\x7fY\r")
                 self.assertNotIn(b"fixture-hidden", output)

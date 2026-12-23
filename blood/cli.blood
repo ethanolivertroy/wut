@@ -1,0 +1,156 @@
+namespace wut
+
+pub struct Options {
+    mode: str = "ask"
+    model: str = ""
+    reasoning: str = ""
+    question: str = ""
+    provider: str = ""
+}
+
+pub const HELP: str = r#"Ask, then do. Follow up when you need to.
+
+Usage:
+  wut [QUESTION...]
+  wut -c [QUESTION...]
+  wut --sessions
+  wut --settings
+  wut --set-key [cerebras|groq|ai-gateway|tinfoil|opencode]
+  wut --models
+  wut --benchmark [--model MODEL]
+  wut --upgrade
+
+With no question, wut starts an interactive session.
+New chats default to opencode:deepseek-v4.1-flash-fast.
+
+Options:
+  -c, --continue      Continue the latest session here
+  -s, --sessions      Choose a saved session to continue
+  -m, --model MODEL   Use a model ID from --models
+      --reasoning LEVEL  Set this invocation's reasoning level
+      --models        List models and required API key variables
+      --benchmark     Measure first-text and total response time
+      --settings      Configure defaults and instructions
+      --set-key       Save an API key using hidden input
+      --upgrade       Upgrade to the latest release
+  -h, --help          Print help
+  -V, --version       Print version
+"#
+
+pub fn parse(args: Vec<str>) -> Options fails { Problem } {
+    let opts = Options {}
+    // Inspect credential setup first so malformed commands never echo a key.
+    for a in args {
+        if a == "--" { break }
+        if a == "--set-key" || a.starts_with("--set-key=") {
+            if args[0] != "--set-key" || args.len() > 2 { fail problem("use --set-key [provider] without a key value") }
+            opts.mode = "key"
+            if args.len() == 2 { opts.provider = provider(args[1])?.id }
+            return opts
+        }
+    }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--" { i += 1; break }
+        if !a.starts_with("-") { break }
+        i += 1
+        if a == "--help" || a == "-h" { return Options { mode: "help" } }
+        if a == "--version" || a == "-V" { return Options { mode: "version" } }
+        let effort = a == "--reasoning" || a.starts_with("--reasoning=")
+        if effort || a == "--model" || a == "-m" || a.starts_with("--model=") {
+            let value = ""
+            if a.contains("=") {
+                let start: u64 = if effort { 12 } else { 8 }
+                value = a[start..a.len()].clone()
+            } else if i < args.len() {
+                value = args[i].clone()
+                i += 1
+            }
+            if value.is_empty() || value.starts_with("-") { fail problem("$a requires a value") }
+            if effort {
+                if !opts.reasoning.is_empty() { fail problem("use --reasoning only once") }
+                opts.reasoning = move value
+            } else {
+                if !opts.model.is_empty() { fail problem("use --model only once") }
+                opts.model = move value
+            }
+            continue
+        }
+        if opts.mode != "ask" { fail problem("conflicting options") }
+        opts.mode = match a {
+            "--continue" => "continue"
+            "-c" => "continue"
+            "-s" => "sessions"
+            "--sessions" => "sessions"
+            "--settings" => "settings"
+            "--models" => "models"
+            "--upgrade" => "upgrade"
+            "--internal-update-check" => "update"
+            "--benchmark" => "benchmark"
+            _ => fail problem("unknown option '$a'")
+        }
+    }
+    opts.question = std.text.join(args.slice(i, args.len()), " ")
+    if opts.mode != "ask" && opts.mode != "continue" {
+        if !opts.question.is_empty() || (opts.mode != "benchmark" && (!opts.model.is_empty() || !opts.reasoning.is_empty())) {
+            fail problem("invalid arguments for --${opts.mode}")
+        }
+    }
+    move opts
+}
+
+pub struct Provider { id: str, name: str, key: str, url: str }
+
+pub fn provider(id: str) -> Provider fails { Problem } {
+    match id {
+        "cerebras" => Provider { id: id.clone(), name: "Cerebras", key: "CEREBRAS_API_KEY", url: "https://api.cerebras.ai/v1" }
+        "groq" => Provider { id: id.clone(), name: "Groq", key: "GROQ_API_KEY", url: "https://api.groq.com/openai/v1" }
+        "ai-gateway" => Provider { id: id.clone(), name: "Vercel AI Gateway", key: "AI_GATEWAY_API_KEY", url: "https://ai-gateway.vercel.sh/v1" }
+        "tinfoil" => Provider { id: id.clone(), name: "Tinfoil", key: "TINFOIL_API_KEY", url: "http://127.0.0.1:3301/v1" }
+        "opencode" => Provider { id: id.clone(), name: "OpenCode", key: "OPENCODE_API_KEY", url: "https://opencode.ai/inference/openai/v1" }
+        _ => fail problem("unknown provider, use --set-key to choose one")
+    }
+}
+
+pub struct Model { id: str, name: str, provider: str, api: str, effort: str, levels: str }
+
+priv fn model(p: str, api: str, name: str, effort: str, levels: str) -> Model {
+    let id = if p == "cerebras" || p == "ai-gateway" { api.clone() } else { "$p:$api" }
+    Model { id: move id, name: name.clone(), provider: p.clone(), api: api.clone(), effort: effort.clone(), levels: levels.clone() }
+}
+
+pub fn models() -> Vec<Model> {
+    [
+        model("cerebras", "gpt-oss-120b", "GPT OSS 120B", "low", "low medium high"),
+        model("cerebras", "qwen-3.8-27b", "Qwen 3.8 27B", "high", "none low medium high"),
+        model("groq", "openai/gpt-oss-20b", "GPT OSS 20B (Groq)", "low", "low medium high"),
+        model("groq", "openai/gpt-oss-120b", "GPT OSS 120B (Groq)", "low", "low medium high"),
+        model("ai-gateway", "deepseek/deepseek-v4.1-flash-1017-fast", "DeepSeek V4.1 Flash 1017 Fast", "none", "none low medium high"),
+        model("ai-gateway", "deepseek/deepseek-v4.1-flash-1017-ultrafast", "DeepSeek V4.1 Flash 1017 Ultrafast", "none", "none low high max"),
+        model("tinfoil", "gpt-oss-120b", "GPT OSS 120B (Tinfoil)", "low", "low medium high"),
+        model("tinfoil", "kimi-k3-1-pro", "Kimi K3.1 Pro (Tinfoil)", "low", "low high max"),
+        model("tinfoil", "glm-5-3", "GLM 5.3 (Tinfoil)", "low", "low high max"),
+        model("tinfoil", "deepseek-v4-1-flash", "DeepSeek V4.1 Flash (Tinfoil)", "none", "none low high xhigh max"),
+        model("tinfoil", "gemma4-31b", "Gemma 4 31B (Tinfoil)", "none", "none minimal low medium high xhigh max"),
+        model("tinfoil", "llama3-3-70b", "Llama 3.3 70B (Tinfoil)", "none", "none"),
+        model("opencode", "deepseek-v4.1-flash-fast", "DeepSeek V4.1 Flash 1214 Fast (OpenCode)", "none", "none"),
+        model("opencode", "deepseek-v4.1-flash-ultra-fast", "DeepSeek V4.1 Flash 1214 Ultra Fast (OpenCode)", "none", "none"),
+        model("opencode", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1214 (OpenCode)", "none", "none")
+    ]
+}
+
+pub fn select(id: str, effort: str) -> Model fails { Problem } {
+    if id == "gemma-4-31b" { fail problem("Cerebras archived gemma-4-31b, choose gpt-oss-120b") }
+    for m in models() {
+        if id == m.id {
+            if !effort.is_empty() && effort != "auto" && !m.levels.split(" ").contains(effort) {
+                fail problem("reasoning '$effort' is not supported by $id")
+            }
+            let chosen = m.clone()
+            chosen.effort = fallback(effort, m.effort)
+            return move chosen
+        }
+    }
+    fail problem("unknown model '$id', run wut --models")
+}

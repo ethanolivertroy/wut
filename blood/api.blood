@@ -1,0 +1,210 @@
+namespace wut
+
+pub struct Call {
+    id: str = ""
+    name: str = ""
+    arguments: str = ""
+}
+
+pub struct Answer {
+    content: str = ""
+    reasoning: str = ""
+    calls: Vec<Call> = []
+    first: u64 = 0
+}
+
+pub fn endpoint(p: Provider, go: bool = false) -> str needs { std.sys.Env } fails { Problem } {
+    if go {
+        if p.id != "opencode" { fail problem("wrong provider for OpenCode Go") }
+        return "https://opencode.ai/inference/go/openai/v1/chat/completions"
+    }
+    if p.id != "tinfoil" { return "${p.url}/chat/completions" }
+    let port = std.num.parse_u64(fallback(env("TINFOIL_PROXY_PORT"), "3301")) ?? 0
+    if port < 1 || port > 65535 { fail problem("TINFOIL_PROXY_PORT must be an integer from 1 to 65535") }
+    "http://127.0.0.1:$port/v1/chat/completions"
+}
+
+pub fn message(role: str, text: str) -> str {
+    "{\"role\":${quote(role)},\"content\":${quote(text)}}"
+}
+
+pub fn assistant(p: str, a: Answer) -> str {
+    let extra = ""
+    if p == "ai-gateway" || p == "tinfoil" {
+        extra = ",\"reasoning\":${quote(a.reasoning)}"
+    } else if p == "opencode" && !a.reasoning.is_empty() {
+        extra = ",\"reasoning_content\":${quote(a.reasoning)}"
+    }
+    let content = quote(a.content)
+    if !a.calls.is_empty() {
+        let calls = Vec.new<str>()
+        for call in a.calls {
+            calls.push("{\"id\":${quote(call.id)},\"type\":\"function\",\"function\":{\"name\":${quote(call.name)},\"arguments\":${quote(call.arguments)}}}")
+        }
+        let joined = std.text.join(calls, ",")
+        extra.push(",\"tool_calls\":[$joined]")
+        if a.content.is_empty() { content = "null" }
+    }
+    "{\"role\":\"assistant\",\"content\":$content$extra}"
+}
+
+pub fn request(m: Model, messages: Vec<str>, tools: str, repair: bool) -> str {
+    let history = std.text.join(messages, ",")
+    let body = "{\"model\":${quote(m.api)},\"stream\":true,\"messages\":[$history]"
+    // OpenCode's compatible endpoint uses its own default for reasoning.
+    if m.provider != "opencode" { body.push(",\"reasoning_effort\":${quote(m.effort)}") }
+    if m.provider == "groq" { body.push(",\"include_reasoning\":false") }
+    if repair {
+        if m.provider == "tinfoil" {
+            body.push(r#","response_format":{"type":"json_schema","json_schema":{"name":"wut_json_result","schema":{"type":"object","properties":{"result":{}},"required":["result"],"additionalProperties":false}}}"#)
+        } else {
+            body.push(r#","response_format":{"type":"json_object"}"#)
+        }
+    } else if !tools.is_empty() { body.push(",\"tools\":[$tools]") }
+    body.push("}")
+    move body
+}
+
+pub fn valid_json(s: str) -> bool {
+    let doc = std.json.Cursor.new(s)
+    (try doc.skip_value()).is_ok() && doc.at_end()
+}
+
+priv fn detail(s: str) -> str {
+    let root = std.json.Cursor.new(s)
+    if (try root.field("error")) is .Ok(e) { return e.str_or("message", "") ?? "" }
+    ""
+}
+
+pub fn delta(data: str, mut a: Answer) -> str fails { std.json.Bad, Problem } {
+    let root = std.json.Cursor.new(data)
+    let choices = root.field("choices")?
+    if (try choices.index(0)) is .Err(_) { return "" }
+    let d = choices.index(0)?.field("delta")?
+    let text = d.str_or("content", "") ?? ""
+    a.content.push(text)
+    a.reasoning.push(fallback(d.str_or("reasoning", "") ?? "", d.str_or("reasoning_content", "") ?? ""))
+    if (try d.field("tool_calls")) is .Ok(entries) {
+        let list = entries
+        let fragments: u64 = 0
+        while list.next_elem()? is .Some(item) {
+            let idx = item.u64_or("index", 0)?
+            fragments += 1
+            if fragments > 128 || idx >= 128 { fail problem("too many tool calls") }
+            if idx >= a.calls.len() { a.calls.reserve(idx + 1 - a.calls.len()) }
+            while a.calls.len() <= idx { a.calls.push(Call {}) }
+            let id = item.str_or("id", "") ?? ""
+            if !id.is_empty() { a.calls[idx].id = move id }
+            if (try item.field("function")) is .Ok(f) {
+                a.calls[idx].name.push(f.str_or("name", "") ?? "")
+                a.calls[idx].arguments.push(f.str_or("arguments", "") ?? "")
+            }
+        }
+    }
+    move text
+}
+
+pub fn stream(p: Provider, access: Access, body: str, show: bool, timeout: i32, color: str = "") -> Answer
+    needs { Native, std.sys.Env, std.sys.Clock } fails { Problem } {
+    let local: i32 = if p.id == "tinfoil" { 1 } else { 0 }
+    if Native.start(endpoint(p, !access.go_session.is_empty())?, access.key, body, local, timeout * 1000, 0, access.go_session) == 0 { fail problem("could not initialize libcurl") }
+    defer { Native.finish() }
+    let a = Answer {}
+    let screen = Display { terminal: show && Native.tty(1) != 0, graphics: show && images(), color: ansi(color) }
+    let bytes = std.bytes.Bytes.zeroed(1048576)
+    let error = ""
+    let began = std.sys.Clock.now()
+    let spin = timeout == 0 && Native.tty(1) != 0 && Native.tty(2) != 0 && std.sys.Env.var("WUT_NO_SPINNER").is_none() && !env("TERM").is_empty() && env("TERM") != "dumb"
+    let spinning = false
+    defer { if spinning { err("\r\u{1b}[2K") } }
+    while true {
+        let n = Native.line(mut bytes.slice_mut(0, 1048576))
+        if n == -5 {
+            if spin && a.first == 0 {
+                let elapsed = (std.sys.Clock.now() - began) / 1000000
+                if elapsed >= 150 {
+                    let tick = (elapsed - 150) / 180
+                    let label = if tick >= 32 { "still asking" } else { "asking" }
+                    err("\r\u{1b}[2K$label${std.text.repeat(".", tick % 4)}")
+                    spinning = true
+                }
+            }
+            continue
+        }
+        let status = Native.status()
+        if n == -3 { fail problem("cancelled") }
+        if n == -4 { fail problem("stream line exceeds 1048576 bytes") }
+        if status >= 300 && status < 400 { fail problem("did not follow provider redirect") }
+        if n < 0 {
+            if !access.go_session.is_empty() && status >= 400 {
+                if status == 401 { fail problem("OpenCode Go rejected the API key (HTTP 401). Check your Go credential.") }
+                fail problem("OpenCode Go HTTP $status")
+            }
+            if status >= 400 { fail problem("${p.name} HTTP $status ${detail(error).replace(access.key, "[redacted]")}") }
+            if local == 1 { fail problem("Tinfoil local proxy unavailable, start 'tinfoil-proxy'") }
+            fail problem("${p.name} stream ended before [DONE]")
+        }
+        let line = std.text.from_utf8_slice(bytes.view_of()[0..n.to_u64()]) catch {
+            std.Malformed { .. } => fail problem("invalid UTF-8 in stream")
+        }
+        if status >= 400 { if error.len() < 65536 { error.push(line) }; continue }
+        if !line.starts_with("data:") { continue }
+        let data = line[5..line.len()].trim()
+        if data == "[DONE]" {
+            for call in a.calls {
+                if call.name.is_empty() || call.id.is_empty() { fail problem("incomplete tool call") }
+            }
+            if a.calls.is_empty() && a.content.trim().is_empty() { fail problem("empty model response") }
+            if show { display(mut screen, "", true) }
+            return move a
+        }
+        if data.is_empty() { continue }
+        if !valid_json(data) { fail problem("invalid JSON in stream") }
+        let reason = detail(data)
+        if !reason.is_empty() { fail problem(reason.replace(access.key, "[redacted]")) }
+        let text = delta(data, mut a) catch { std.json.Bad { .. } => fail problem("invalid provider event"), Problem { message } => fail problem(message.clone()) }
+        if !text.is_empty() {
+            if spinning { err("\r\u{1b}[2K"); spinning = false }
+            if a.first == 0 { a.first = std.sys.Clock.now() }
+            if show { display(mut screen, text, false) }
+        }
+    }
+    fail problem("incomplete stream")
+}
+
+pub fn benchmark(opts: Options) needs { Native, std.sys.Env, std.sys.Clock } fails { Problem } {
+    if opts.reasoning == "auto" { fail problem("benchmark requires explicit effort") }
+    if !opts.model.is_empty() { let _ = select(opts.model, opts.reasoning)? }
+    let failed = false
+    for item in models() {
+        if !opts.model.is_empty() && item.id != opts.model { continue }
+        let m = select(item.id, opts.reasoning)?
+        let p = provider(m.provider)?
+        let prefix = "{\"model\":${quote(m.id)},\"provider\":${quote(p.name)}"
+        let access = auth(p, "benchmark-${Native.pid()}-${std.sys.Clock.now()}") catch {
+            Problem { message } => {
+                out("$prefix,\"status\":\"unavailable\",\"error\":${quote(message)}}\n")
+                failed = true
+                continue
+            }
+        }
+        let body = request(m, [message("user", "In one short sentence, explain what a terminal is. Do not use tools.")], "", false)
+        for sample in 1..=3 {
+            let start = std.sys.Clock.now()
+            let a = stream(p, access, body, false, 15) catch {
+                Problem { message } => {
+                    out("$prefix,\"status\":\"error\",\"sample\":$sample,\"error\":${quote(message)}}\n")
+                    failed = true
+                    break
+                }
+            }
+            if a.first < start || !a.calls.is_empty() { fail problem("expected a plain-text answer") }
+            let first = (a.first - start).to_f64() / 1000000.0
+            let total = (std.sys.Clock.now() - start).to_f64() / 1000000.0
+            let chars: u64 = 0
+            for _ in a.content.chars() { chars += 1 }
+            out("$prefix,\"status\":\"ok\",\"sample\":$sample,\"reasoning\":${quote(m.effort)},\"first_text_ms\":$first,\"total_ms\":$total,\"output_chars\":$chars}\n")
+        }
+    }
+    if failed { fail problem("one or more benchmarks unavailable") }
+}

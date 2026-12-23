@@ -13,7 +13,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_STREAM_LINE_BYTES: usize = 1024 * 1024;
 const MAX_STREAM_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TOOL_CALLS: usize = 128;
-const DEFAULT_MODEL: &str = "gpt-oss-120b";
+const DEFAULT_MODEL: &str = "opencode:deepseek-v4.1-flash-fast";
 const ENV_KEY: &str = "CEREBRAS_API_KEY";
 
 pub const MODELS: &[Model] = &[
@@ -113,6 +113,30 @@ pub const MODELS: &[Model] = &[
         default_reasoning: Some("none"),
         levels: &["none"],
     },
+    Model {
+        id: "opencode:deepseek-v4.1-flash-fast",
+        provider: Provider::OpenCode,
+        name: "DeepSeek V4.1 Flash 1214 Fast (OpenCode)",
+        description: "OpenCode Console · needs OPENCODE_API_KEY",
+        default_reasoning: Some("none"),
+        levels: &["none"],
+    },
+    Model {
+        id: "opencode:deepseek-v4.1-flash-ultra-fast",
+        provider: Provider::OpenCode,
+        name: "DeepSeek V4.1 Flash 1214 Ultra Fast (OpenCode)",
+        description: "OpenCode Console · needs OPENCODE_API_KEY",
+        default_reasoning: Some("none"),
+        levels: &["none"],
+    },
+    Model {
+        id: "opencode:deepseek-v4.1-flash",
+        provider: Provider::OpenCode,
+        name: "DeepSeek V4.1 Flash 1214 (OpenCode)",
+        description: "OpenCode Console · needs OPENCODE_API_KEY",
+        default_reasoning: Some("none"),
+        levels: &["none"],
+    },
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -121,6 +145,7 @@ pub enum Provider {
     Groq,
     AiGateway,
     Tinfoil,
+    OpenCode,
 }
 
 impl Provider {
@@ -130,6 +155,7 @@ impl Provider {
             Self::Groq => "Groq",
             Self::AiGateway => "Vercel AI Gateway",
             Self::Tinfoil => "Tinfoil",
+            Self::OpenCode => "OpenCode",
         }
     }
 
@@ -139,6 +165,7 @@ impl Provider {
             Self::Groq => "groq",
             Self::AiGateway => "ai-gateway",
             Self::Tinfoil => "tinfoil",
+            Self::OpenCode => "opencode",
         }
     }
 
@@ -148,6 +175,7 @@ impl Provider {
             Self::Groq => "wut/groq/credentials",
             Self::AiGateway => "wut/ai-gateway/credentials",
             Self::Tinfoil => "wut/tinfoil/credentials",
+            Self::OpenCode => "wut/opencode/credentials",
         }
     }
 
@@ -157,6 +185,7 @@ impl Provider {
             Self::Groq => "GROQ_API_KEY",
             Self::AiGateway => "AI_GATEWAY_API_KEY",
             Self::Tinfoil => "TINFOIL_API_KEY",
+            Self::OpenCode => "OPENCODE_API_KEY",
         }
     }
 
@@ -166,6 +195,7 @@ impl Provider {
             Self::Groq => "https://api.groq.com/openai/v1",
             Self::AiGateway => "https://ai-gateway.vercel.sh/v1",
             Self::Tinfoil => "http://127.0.0.1:3301/v1",
+            Self::OpenCode => "https://opencode.ai/inference/openai/v1",
         }
     }
 }
@@ -184,6 +214,7 @@ impl Model {
         self.id
             .strip_prefix("groq:")
             .or_else(|| self.id.strip_prefix("tinfoil:"))
+            .or_else(|| self.id.strip_prefix("opencode:"))
             .unwrap_or(self.id)
     }
 
@@ -225,7 +256,7 @@ pub fn migrate_archived_model(
     let reasoning = reasoning
         .filter(|level| matches!(level.as_str(), "low" | "medium" | "high" | "auto"))
         .unwrap_or_else(|| "low".to_owned());
-    (Some(DEFAULT_MODEL.to_owned()), Some(reasoning))
+    (Some("gpt-oss-120b".to_owned()), Some(reasoning))
 }
 
 pub fn default_model() -> &'static str {
@@ -237,6 +268,12 @@ pub fn resolve_model(id: Option<&str>) -> &'static str {
         .iter()
         .find(|model| Some(model.id) == id)
         .map_or(DEFAULT_MODEL, |model| model.id)
+}
+
+pub fn provider_for_model(model: Option<&str>) -> Provider {
+    find_model(resolve_model(model))
+        .expect("resolved model is in the catalog")
+        .provider
 }
 
 pub fn find_model(id: &str) -> Option<&'static Model> {
@@ -320,6 +357,12 @@ impl Message {
         if let Some(id) = &self.tool_call_id {
             value["tool_call_id"] = Value::String(id.clone());
         }
+        if provider == Provider::OpenCode
+            && self.role == Role::Assistant
+            && let Some(reasoning) = &self.reasoning
+        {
+            value["reasoning_content"] = json!(reasoning);
+        }
         if matches!(provider, Provider::AiGateway | Provider::Tinfoil)
             && self.role == Role::Assistant
         {
@@ -385,6 +428,7 @@ pub struct Outcome {
 
 pub struct Client {
     api_key: String,
+    go_session: Option<String>,
     base_url: String,
     provider: Provider,
     proxy_from_env: bool,
@@ -402,32 +446,45 @@ impl Client {
     pub fn for_provider_test(base_url: &str, provider: Provider) -> Self {
         Self {
             api_key: "test".to_owned(),
+            go_session: None,
             base_url: base_url.to_owned(),
             provider,
             proxy_from_env: false,
-            http: http_agent(false),
+            http: http_agent_with_timeout(None, false, false),
         }
     }
 
     pub fn new(model: &str) -> Result<Self> {
+        Self::for_session(model, &crate::new_session_id())
+    }
+
+    pub fn for_session(model: &str, session_id: &str) -> Result<Self> {
         let provider = require_model(model)?.provider;
+        let (api_key, go) = auth_key(provider)?;
         // The local proxy must never be routed through an environment HTTP proxy.
         let proxy_from_env = provider != Provider::Tinfoil;
         Ok(Self {
-            api_key: auth_key(provider)?,
-            base_url: if provider == Provider::Tinfoil {
+            api_key,
+            go_session: go.then(|| format!("wut-{}", crate::state::session_hash(session_id))),
+            base_url: if go {
+                "https://opencode.ai/inference/go/openai/v1".to_owned()
+            } else if provider == Provider::Tinfoil {
                 tinfoil_base_url(std::env::var_os("TINFOIL_PROXY_PORT").as_deref())?
             } else {
                 provider.base_url().to_owned()
             },
             provider,
             proxy_from_env,
-            http: http_agent(proxy_from_env),
+            http: http_agent_with_timeout(None, proxy_from_env, go),
         })
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.http = http_agent_with_timeout(Some(timeout), self.proxy_from_env);
+        self.http = http_agent_with_timeout(
+            Some(timeout),
+            self.proxy_from_env,
+            self.go_session.is_some(),
+        );
         self
     }
 
@@ -509,13 +566,24 @@ impl Client {
         body: Value,
         on_delta: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<Outcome> {
-        let response = self
+        let mut request = self
             .http
             .post(&format!("{}/chat/completions", self.base_url))
             .set("Authorization", &format!("Bearer {}", self.api_key))
-            .set("Content-Type", "application/json")
+            .set("Content-Type", "application/json");
+        if let Some(session) = &self.go_session {
+            request = request
+                .set("User-Agent", concat!("wut/", env!("CARGO_PKG_VERSION")))
+                .set("x-opencode-session", session);
+        }
+        let response = request
             .send_string(&body.to_string())
             .map_err(|error| {
+                if self.go_session.is_some()
+                    && let ureq::Error::Status(status, _) = &error
+                {
+                    return Error::new(format!("OpenCode Go HTTP {status}"), "check your OpenCode Go credential and subscription");
+                }
                 if self.provider == Provider::Tinfoil
                     && matches!(error, ureq::Error::Transport(_))
                 {
@@ -542,7 +610,10 @@ impl Client {
 
         let stream = EventStream::new(BufReader::new(response.into_reader()));
         let mut outcome = collect_stream(stream, on_delta)?;
-        if !matches!(self.provider, Provider::AiGateway | Provider::Tinfoil) {
+        if !matches!(
+            self.provider,
+            Provider::AiGateway | Provider::Tinfoil | Provider::OpenCode
+        ) {
             outcome.reasoning = None;
         }
         Ok(outcome)
@@ -574,15 +645,15 @@ fn json_format_error() -> Error {
     )
 }
 
-fn http_agent(proxy_from_env: bool) -> ureq::Agent {
-    http_agent_with_timeout(None, proxy_from_env)
-}
-
-fn http_agent_with_timeout(timeout: Option<Duration>, proxy_from_env: bool) -> ureq::Agent {
+fn http_agent_with_timeout(
+    timeout: Option<Duration>,
+    proxy_from_env: bool,
+    go: bool,
+) -> ureq::Agent {
     let builder = ureq::AgentBuilder::new()
         .try_proxy_from_env(proxy_from_env)
         // Local clients (and test clients) must stay on their configured endpoint.
-        .redirects(if proxy_from_env { 5 } else { 0 })
+        .redirects(if proxy_from_env && !go { 5 } else { 0 })
         .timeout_connect(CONNECT_TIMEOUT)
         .timeout_read(READ_TIMEOUT);
     match timeout {
@@ -612,7 +683,7 @@ pub fn request_body(
     if !tools.is_empty() {
         body["tools"] = json!(tools.iter().map(Tool::to_json).collect::<Vec<_>>());
     }
-    if let Some(effort) = effort {
+    if let Some(effort) = effort.filter(|_| provider != Provider::OpenCode) {
         body["reasoning_effort"] = Value::String(effort.to_owned());
     }
     if selected.is_some_and(|model| model.provider == Provider::Groq) {
@@ -848,12 +919,21 @@ fn tool_call_limit_error() -> Error {
     )
 }
 
-fn auth_key(provider: Provider) -> Result<String> {
-    auth_key_from(
+fn auth_key(provider: Provider) -> Result<(String, bool)> {
+    let mut go = false;
+    let key = auth_key_from(
         provider,
         std::env::var_os(provider.env_key()).map(|value| value.to_string_lossy().into_owned()),
-        || crate::credentials::load(provider),
-    )
+        || {
+            let saved = crate::credentials::load(provider)?;
+            if saved.is_none() && provider == Provider::OpenCode {
+                go = true;
+                return crate::credentials::opencode_go();
+            }
+            Ok(saved)
+        },
+    )?;
+    Ok((key, go))
 }
 
 fn auth_key_from(
@@ -1044,7 +1124,7 @@ mod tests {
         let client = super::Client::for_test(&base).with_timeout(Duration::from_millis(100));
         assert!(
             client
-                .stream(&[], &[], super::DEFAULT_MODEL, None, &mut |_| Ok(()))
+                .stream(&[], &[], "gpt-oss-120b", None, &mut |_| Ok(()))
                 .is_err()
         );
         finished.send(()).unwrap();
@@ -1126,7 +1206,7 @@ mod tests {
         let client = super::Client::for_test(&base_url);
         for _ in 0..2 {
             let outcome = client
-                .stream(&[], &[], super::DEFAULT_MODEL, None, &mut |_| Ok(()))
+                .stream(&[], &[], "gpt-oss-120b", None, &mut |_| Ok(()))
                 .unwrap();
             assert_eq!(outcome.content, "Hi");
         }
@@ -1191,7 +1271,7 @@ mod tests {
         let client = super::Client::for_test(&base_url);
         let mut deltas = String::new();
         let outcome = client
-            .stream(&[], &[], super::DEFAULT_MODEL, None, &mut |delta| {
+            .stream(&[], &[], "gpt-oss-120b", None, &mut |delta| {
                 deltas.push_str(delta);
                 signal.send("delta").unwrap();
                 Ok(())
@@ -1256,12 +1336,29 @@ mod tests {
     }
 
     #[test]
+    fn opencode_flash_uses_console_chat_without_effort_overrides() {
+        let model = super::require_model("opencode:deepseek-v4.1-flash-fast").unwrap();
+        assert_eq!(model.provider, Provider::OpenCode);
+        assert_eq!(
+            model.provider.base_url(),
+            "https://opencode.ai/inference/openai/v1"
+        );
+        assert_eq!(model.provider.env_key(), "OPENCODE_API_KEY");
+        let body = super::request_body(&[], &[], model.id, model.default_reasoning);
+        assert_eq!(body["model"], "deepseek-v4.1-flash-fast");
+        assert_eq!(body["stream"], true);
+        assert!(body.get("reasoning_effort").is_none());
+        assert!(body.get("include_reasoning").is_none());
+    }
+
+    #[test]
     fn environment_keys_take_precedence_without_reading_saved_files() {
         for provider in [
             Provider::Cerebras,
             Provider::Groq,
             Provider::AiGateway,
             Provider::Tinfoil,
+            Provider::OpenCode,
         ] {
             assert_eq!(
                 super::auth_key_from(provider, Some("  environment-key  ".to_owned()), || {

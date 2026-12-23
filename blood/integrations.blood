@@ -1,0 +1,197 @@
+namespace wut
+
+priv struct Response { status: i32, delay: i32 = 0, text: str = "" }
+
+priv fn post(url: str, key: str, body: str, timeout: i32, exa: i32) -> Response needs { Native } fails { Problem } {
+    if !valid_key(key) || Native.start(url, key, body, if url.starts_with("http://127.0.0.1:") { 1 } else { 0 }, timeout, exa, "") == 0 { fail problem("could not initialize request") }
+    defer { Native.finish() }
+    let bytes = std.bytes.Bytes.zeroed(1048576)
+    let result = ""
+    while true {
+        let n = Native.line(mut bytes.slice_mut(0, 1048576))
+        if n == -5 { continue }
+        if n == -3 { fail problem("cancelled") }
+        if Native.status() >= 400 { return Response { status: Native.status(), delay: Native.retry_ms() } }
+        if n == -1 { break }
+        if n < 0 || Native.status() != 200 { fail problem("request failed") }
+        result.push(std.text.from_utf8_slice(bytes.view_of()[0..n.to_u64()]) ?? "")
+        result.push("\n")
+    }
+    if !valid_json(result) { fail problem("invalid response") }
+    Response { status: 200, text: move result }
+}
+
+pub fn search(arguments: str) -> str needs { Native, std.sys.Env } fails { Problem } {
+    let query = std.json.Cursor.new(arguments).str_or("query", "") ?? ""
+    if query.is_empty() { fail problem("missing search query") }
+    let body = "{\"query\":${quote(query)},\"type\":\"instant\",\"numResults\":5,\"contents\":{\"highlights\":true}}"
+    let response = post("https://api.exa.ai/search", env("EXA_API_KEY").trim(), body, 10000, 1)?
+    if response.status != 200 { fail problem("web search failed") }
+    clip(response.text, 32768)
+}
+
+@derive(Copy)
+pub struct Plan { files: bool = true, web: bool = false }
+
+@derive(Copy)
+pub struct Triage { disabled: bool = false }
+
+priv fn classify(mut state: Triage, url: str, key: str, body: str) -> str
+    needs { Native, std.sys.Clock } fails { Problem } {
+    let start = std.sys.Clock.now()
+    for attempt in 0..2 {
+        let elapsed = (std.sys.Clock.now() - start) / 1000000
+        if elapsed >= 2000 { break }
+        let response = post(url, key, body, (2000 - elapsed).to_i32(), 0) catch {
+            Problem { message } => {
+                if message == "cancelled" { fail problem("cancelled") }
+                return ""
+            }
+        }
+        let status = response.status
+        if status == 200 { return response.text.clone() }
+        if status == 401 || status == 403 || status == 422 {
+            state.disabled = true
+            err("wut: TypeSafe triage disabled (HTTP $status)\n")
+            break
+        }
+        if attempt != 0 || (status != 429 && status != 529) { break }
+        let delay = if response.delay > 250 { response.delay } else { 250 }
+        if (std.sys.Clock.now() - start) / 1000000 + delay.to_u64() >= 2000 { break }
+        Native.pause(delay)
+        if Native.cancelled() != 0 { fail problem("cancelled") }
+    }
+    ""
+}
+
+pub fn triage(mut state: Triage, question: str, s: Session, mut model: Model, auto: bool) -> Plan
+    needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Problem } {
+    let plan = Plan { web: !env("EXA_API_KEY").trim().is_empty() }
+    let key = env("TYPESAFE_API_KEY").trim()
+    if state.disabled || key.is_empty() { return plan }
+    let base = fallback(env("TYPESAFE_BASE_URL"), "https://api.typesafe.ai")
+    if !base.starts_with("https://") && !base.starts_with("http://127.0.0.1:") { return plan }
+    let entries = Vec.new<str>()
+    for e in std.sys.Fs.list(".") ?? [] {
+        if allowed(e.name) { entries.push(e.name.clone()) }
+        if entries.len() == 40 { break }
+    }
+    let recent = Vec.new<str>()
+    let start = if s.turns.len() > 2 { s.turns.len() - 2 } else { 0 }
+    for i in start..s.turns.len() {
+        let t = s.turns[i]
+        recent.push("{\"user\":${quote(clip(t.user, 300))},\"assistant\":${quote(clip(t.assistant, 300))}}")
+    }
+    let conversation = std.text.join(recent, ",")
+    let payload = "{\"question\":${quote(clip(question, 2000))},\"workspace\":{\"entries\":${std.json.encode(entries)}},\"conversation\":[$conversation]}"
+    let body = "{\"model\":\"jev-1.13.0\",\"state\":$payload,\"questions\":$QUESTIONS}"
+    let slash = if base.ends_with("/") { "" } else { "/" }
+    let response = classify(mut state, "$base${slash}v1/systemone", key, body)?
+    if response.is_empty() { return plan }
+    let root = std.json.Cursor.new(response)
+    if (try root.field("answers")) is .Ok(answers) {
+        if (try answers.field("needs_workspace_files")) is .Ok(a) && (a.str_or("type", "") ?? "") == "noul" { plan.files = (a.f64_or("noul", 1.0) ?? 1.0) > 0.2 }
+        if (try answers.field("needs_current_web_information")) is .Ok(a) && (a.str_or("type", "") ?? "") == "noul" { plan.web = plan.web && (a.f64_or("noul", 1.0) ?? 1.0) > 0.2 }
+        if auto && !model.levels.is_empty() && (try answers.field("thinking_required")) is .Ok(a) {
+            if (a.str_or("type", "") ?? "") == "choice" && (a.f64_or("confidence", 0.0) ?? 0.0) >= 0.5 {
+                let levels = model.levels.split(" ")
+                let kind = a.str_or("choice", "") ?? ""
+                if kind == "recall" { model.effort = levels[0].clone() }
+                if kind == "explain" { model.effort = levels[levels.len()/2].clone() }
+                if kind == "investigate" { model.effort = levels[levels.len()-1].clone() }
+            }
+        }
+    }
+    plan
+}
+
+priv const QUESTIONS: str = r#"{
+  "needs_workspace_files": {
+    "type": "noul",
+    "instructions": {
+      "question": "Does answering `question` require opening, searching, or listing files in `workspace`?",
+      "context": "`workspace` is the directory the user runs the assistant from. `conversation` holds the most recent earlier exchanges; a follow-up question may refer back to them."
+    },
+    "criteria": {
+      "true": {
+        "what": "The answer depends on the contents of this particular project: its code, configuration, dependencies, structure, output, or an error it produces. Includes questions that point at the project with words like this, here, my, or our.",
+        "examples": [
+          "why is this broken?",
+          "what does the agent module do?",
+          "where is the API key read?",
+          "how do I run the tests here?"
+        ]
+      },
+      "false": {
+        "what": "The answer is general knowledge, a command or syntax to recall, or a concept that can be explained without opening any file in `workspace`.",
+        "examples": [
+          "how do I exit vim?",
+          "what does chmod 755 mean?",
+          "explain rust lifetimes",
+          "tar command to extract a .tar.gz"
+        ]
+      }
+    }
+  },
+  "needs_current_web_information": {
+    "type": "noul",
+    "instructions": {
+      "question": "Does answering `question` require information from the web that may have changed recently, such as news, the latest release of some software, current prices or status, or the contents of a specific web page?"
+    },
+    "criteria": {
+      "true": {
+        "what": "The correct answer depends on recent events, the current version or status of something, or the live contents of a website.",
+        "examples": [
+          "what's new in rust 1.90?",
+          "is github down right now?",
+          "latest version of node",
+          "summarize https://example.com/post"
+        ]
+      },
+      "false": {
+        "what": "The answer is stable knowledge, or concerns only the user's own files and conversation.",
+        "examples": [
+          "how do I exit vim?",
+          "what does this function do?",
+          "explain the tcp handshake"
+        ]
+      }
+    }
+  },
+  "thinking_required": {
+    "type": "choice",
+    "instructions": {
+      "question": "How much deliberate thinking does a correct answer to `question` require?",
+      "focus": "Judge how hard the answer is to work out once any files or web pages it needs are open, not how long the answer will be or how much reading and searching it takes."
+    },
+    "criteria": {
+      "recall": {
+        "what": "A quick fact, a command, syntax, or a one-step lookup, including finding, reading, or listing one thing in the project or on the web.",
+        "not_for": "Anything that must be worked out or diagnosed.",
+        "examples": [
+          "how do I exit vim?",
+          "git command to undo the last commit",
+          "what port does postgres use?"
+        ]
+      },
+      "explain": {
+        "what": "A concept, comparison, or how-something-works explanation with a well-known answer, including describing or summarizing what code, a project, or a page does.",
+        "not_for": "One-line recall, or diagnosing a specific problem.",
+        "examples": [
+          "explain rust lifetimes",
+          "difference between tcp and udp",
+          "how does git rebase work?"
+        ]
+      },
+      "investigate": {
+        "what": "Debugging, diagnosing an error, reviewing code or dependencies for problems, planning a change, weighing tradeoffs, or a multi-step problem where the answer must be worked out from evidence.",
+        "not_for": "Answers that only need to be looked up, listed, summarized, or stated, even when finding them means opening files or searching the web.",
+        "examples": [
+          "why is this broken?",
+          "why does my build fail with linker errors?",
+          "should this project use tokio or async-std?"
+        ]
+      }
+    }
+  }
+}"#

@@ -1,0 +1,178 @@
+namespace wut
+
+pub extern service Native {
+    fn piped() -> i32 = "wut_piped"
+    fn enter(path: [u8]) -> i32 = "wut_enter"
+    fn delete_session(path: [u8]) -> i32 = "wut_delete_session"
+    fn init() = "wut_init"
+    fn png(svg: [u8], mut data: [u8]) -> i32 = "wut_png"
+    fn columns() -> i32 = "wut_columns"
+    fn kind(path: [u8]) -> i32 = "wut_kind"
+    fn go_helper(mut out: [u8]) -> i32 = "wut_go_helper"
+    fn start(url: [u8], key: [u8], data: [u8], local: i32, timeout: i32, exa: i32, go_session: [u8]) -> i32 = "wut_start"
+    fn line(mut data: [u8]) -> i32 = "wut_line"
+    fn retry_ms() -> i32 = "wut_retry_ms"
+    fn pause(ms: i32) = "wut_pause"
+    fn output_failed() -> i32 = "wut_output_failed"
+    fn status() -> i32 = "wut_status"
+    fn finish() = "wut_end"
+    fn release_json(mut buffer: [u8]) -> i32 = "wut_release_json"
+    fn install(version: [u8]) -> i32 = "wut_install"
+    fn refresh() -> i32 = "wut_refresh"
+    fn lock(path: [u8], wait: i32) -> i32 = "wut_lock"
+    fn unlock(fd: i32) = "wut_unlock"
+    fn write(fd: i32, data: [u8]) -> i32 = "wut_write"
+    fn tty(fd: i32) -> i32 = "isatty"
+    fn pid() -> i32 = "getpid"
+    fn raw(enable: i32) -> i32 = "wut_raw"
+    fn byte(timeout: i32) -> i32 = "wut_byte"
+    fn cancelled() -> i32 = "wut_cancelled"
+    fn open(path: [u8], kind: i32, limit: u64, mut fd: i32) -> i64 = "wut_open"
+    fn read(fd: i32, mut data: [u8]) -> i32 = "wut_read"
+    fn save(path: [u8], data: [u8], key: i32) -> i32 = "wut_save"
+}
+
+pub struct Problem { message: str }
+
+pub fn problem(move s: str) -> Problem { Problem { message: move s } }
+
+pub fn out(s: str) needs { Native } { let _ = Native.write(1, s) }
+pub fn err(s: str) needs { Native } { let _ = Native.write(2, s) }
+
+pub fn clean(s: str) -> str {
+    let b = Vec.new<u8>()
+    for ch in s.chars() {
+        if ch == 10 || ch == 9 || (ch >= 32 && (ch < 127 || ch >= 160)) {
+            let _ = b.push_scalar(ch)
+        }
+    }
+    std.text.from_utf8(b) ?? ""
+}
+
+pub fn env(key: str) -> str needs { std.sys.Env } { std.os.env(key) ?? "" }
+pub fn fallback(value: str, other: str) -> str {
+    if value.is_empty() { other.clone() } else { value.clone() }
+}
+
+pub fn load(path: str, kind: i32, limit: u64) -> str needs { Native } fails { Problem } {
+    let fd: i32 = -1
+    let size = Native.open(path, kind, limit, mut fd)
+    if size == -1 && kind != 2 { return "" }
+    if size == -4 { fail problem("$path exceeds $limit bytes") }
+    if size == -3 { fail problem("use 0600 for credentials and 0700 for their directory") }
+    if size < 0 { fail problem("expected a readable regular file at $path") }
+    let bytes = std.bytes.Bytes.zeroed(size.to_u64())
+    if Native.read(fd, mut bytes.slice_mut(0, size.to_u64())) == 0 { fail problem("could not read $path") }
+    bytes.to_str() catch { std.Malformed { .. } => fail problem("invalid UTF-8 in $path") }
+}
+
+pub fn save(path: str, data: str, key: i32) needs { Native } fails { Problem } {
+    if Native.save(path, data, key) == 0 { fail problem("could not save $path privately") }
+}
+
+pub fn run(args: Vec<str>) needs { Native, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Problem } {
+    let opts = parse(args)?
+    if opts.mode == "help" { out(HELP); return }
+    if opts.mode == "version" { out("$VERSION\n"); return }
+    if opts.mode == "upgrade" { upgrade()?; return }
+    if opts.mode == "update" { refresh(); return }
+    if opts.mode == "models" {
+        out("MODEL\tPROVIDER\tAPI KEY\tDEFAULT REASONING\n")
+        for m in models() {
+            let p = provider(m.provider)?
+            out("${m.id}\t${p.name}\t${p.key}\t${m.effort}\n")
+        }
+        return
+    }
+    if opts.mode == "key" { setup(opts.provider)?; return }
+    if opts.mode == "benchmark" { benchmark(opts)?; return }
+    let notice = pending_notice()
+    let cfg = config()?
+    if opts.mode == "settings" { let _ = settings(mut cfg)? } else { chat(opts, mut cfg)? }
+    notify(notice)
+}
+
+pub fn main() -> u8 {
+    provide { Native, std.sys.Host } {
+        Native.init()
+        run(std.os.args()) catch {
+            Problem { message } => {
+                err("wut: ${clean(message)}\n")
+                return 1
+            }
+        }
+        if Native.output_failed() != 0 { err("wut: could not write output\n"); return 1 }
+        0
+    }
+}
+
+priv fn piped() -> str needs { Native, std.sys.Stdio } fails { Problem } {
+    if Native.piped() == 0 { return "" }
+    let b = std.bytes.Bytes.new()
+    while true {
+        let n = std.sys.Stdio.read_in_max(mut b, 262145 - b.len()) catch { std.sys.IoError { .. } => fail problem("could not read stdin") }
+        if n == 0 { break }
+        if b.len() > 262144 { break }
+    }
+    let truncated = b.len() > 262144
+    if truncated { b.truncate(262144) }
+    let text = std.bytes.Bytes.into_str_lossy(move b)
+    if text.trim().is_empty() { return "" }
+    if truncated { text.push("\n[piped input cut off after 256 KiB]") }
+    move text
+}
+
+pub fn chat(opts: Options, mut cfg: Config)
+    needs { Native, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Problem } {
+    let cwd = std.sys.Fs.resolve(".") ?? ""
+    if cwd.is_empty() { fail problem("cannot resolve working directory") }
+    let s = Session { agent: "", harness_session_id: "${std.sys.Clock.wall().ns}-${Native.pid()}", cwd: cwd.clone(), updated_at: 0 }
+    if opts.mode == "continue" || opts.mode == "sessions" {
+        let .Some(prev) = history(cwd, opts.mode == "sessions")? else {
+            if opts.mode == "sessions" { return }
+            fail problem("no saved sessions for this folder")
+        }
+        if prev.cwd != cwd && Native.enter(prev.cwd) == 0 { fail problem("cannot open session folder ${prev.cwd}") }
+        s = prev.clone()
+    }
+    let m = selected(opts, cfg, s)?
+    let triage_state = Triage {}
+    if s.agent.is_empty() { s.agent = m.provider.clone() }
+    let session_id = "wut-${session_hash(s.harness_session_id)}"
+    let access = auth(provider(m.provider)?, session_id)?
+    if !opts.question.is_empty() {
+        turn(mut s, mut triage_state, cfg, m, access, opts.question, piped()?)?
+        return
+    }
+    if Native.tty(0) == 0 || Native.tty(2) == 0 {
+        let question = piped()?.trim()
+        if !question.is_empty() { turn(mut s, mut triage_state, cfg, m, access, question, "")? }
+        return
+    }
+    for t in s.turns {
+        err("> ${clean(t.user)}\n")
+        if Native.tty(1) == 0 { out("${t.assistant}\n") }
+        else {
+            let d = Display { terminal: true, graphics: images(), color: ansi(cfg.color) }
+            display(mut d, t.assistant, true)
+        }
+    }
+    while true {
+        let .Some(input) = edit("> ", "", true)? else { break }
+        let line = input.trim()
+        if line.is_empty() { continue }
+        if line == "/settings" {
+            let next = settings(mut cfg, .Some(m.clone()))?
+            if s.turns.is_empty() { s.agent = next.provider.clone() }
+            access = auth(provider(next.provider)?, session_id)?
+            m = move next
+            if !s.turns.is_empty() {
+                s.settings = .Some(Saved { model: .Some(m.id.clone()), reasoning: .Some(m.effort.clone()) })
+                persist(s)?
+            }
+            continue
+        }
+        if line.starts_with("/settings ") { err("Use /settings without arguments\n"); continue }
+        turn(mut s, mut triage_state, cfg, m, access, line, "") catch { Problem { message } => err("wut: ${clean(message)}\n") }
+    }
+}

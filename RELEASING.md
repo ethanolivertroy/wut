@@ -3,12 +3,14 @@
 Prepare a candidate on a pull request before pushing a version tag.
 
 1. Update the package version in `Cargo.toml`, its root entry in `Cargo.lock`,
-   and `npm/package.json`. Record user-visible changes in `CHANGELOG.md`.
+   `blood/package.blood`, the `VERSION` constant in `blood/update.blood`, and
+   `npm/package.json`. Record user-visible changes in `CHANGELOG.md`.
 2. Require green CI for formatting, Rust tests on stable and 1.88, clippy,
    Python CLI/installer tests, npm tests/package contents, the source package,
-   and all four release targets. The shared `build-release.yml` workflow tests
-   and packages the same targets used when publishing: Linux musl and macOS,
-   each on Intel and ARM. Its artifacts include archives and SHA-256 files.
+   Blood checks and release tests, and all seven release targets.
+   The shared `build-release.yml` workflow packages Blood for glibc Linux
+   (Intel and ARM) and Apple Silicon macOS 15+, plus Rust for musl Linux
+   and macOS on Intel and ARM. Each archive has a SHA-256 file.
 3. Review the live inference reports in `evals/inference/README.md`. Synthetic
    tests distinguish JSON syntax, answer accuracy, direct inference latency
    and visible terminal latency. Retain failed samples; do not treat a small
@@ -25,7 +27,7 @@ formula and npm version on `main`.
 
 After the candidate is approved and merged, publish by pushing its version tag
 (for example `v0.0.5`) at that exact merged commit. The `Release` workflow checks
-the tag against the crate version, rebuilds the shared four-target matrix,
+the tag against the crate version, rebuilds the shared seven-target matrix,
 publishes GitHub archives/checksums, publishes crates.io and npm through trusted
 publishing, and updates Homebrew. A manual rerun accepts an existing tag and
 skips versions already published to the registries.

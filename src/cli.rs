@@ -11,12 +11,13 @@ pub const HELP: &str = concat!(
     "  wut -c [QUESTION...]\n",
     "  wut --sessions\n",
     "  wut --settings\n",
-    "  wut --set-key [cerebras|groq|ai-gateway|tinfoil]\n",
+    "  wut --set-key [cerebras|groq|ai-gateway|tinfoil|opencode]\n",
     "  wut --models\n",
     "  wut --benchmark [--model MODEL]\n",
     "  wut --upgrade\n",
     "\n",
     "With no question, wut starts an interactive session.\n",
+    "New chats default to opencode:deepseek-v4.1-flash-fast.\n",
     "\n",
     "Options:\n",
     "  -c, --continue      Continue the latest session here\n",
@@ -271,7 +272,7 @@ fn parse_set_key(args: &[OsString]) -> Result<Invocation> {
     let invalid = || {
         Error::new(
             "--set-key accepts only an optional provider, with no other arguments",
-            "run 'wut --set-key [cerebras|groq|ai-gateway|tinfoil]'; enter the key only at the hidden prompt",
+            "run 'wut --set-key [cerebras|groq|ai-gateway|tinfoil|opencode]'; enter the key only at the hidden prompt",
         )
     };
     if args.first().is_none_or(|arg| arg != "--set-key") || args.len() > 2 {
@@ -283,6 +284,7 @@ fn parse_set_key(args: &[OsString]) -> Result<Invocation> {
         Some("groq") => Some(Provider::Groq),
         Some("ai-gateway") => Some(Provider::AiGateway),
         Some("tinfoil") => Some(Provider::Tinfoil),
+        Some("opencode") => Some(Provider::OpenCode),
         _ => return Err(invalid()),
     };
     Ok(Invocation::plain(Mode::SetKey(provider)))
@@ -378,6 +380,7 @@ mod tests {
             ("groq", Provider::Groq),
             ("ai-gateway", Provider::AiGateway),
             ("tinfoil", Provider::Tinfoil),
+            ("opencode", Provider::OpenCode),
         ] {
             assert_eq!(
                 args(&["--set-key", name]).unwrap(),

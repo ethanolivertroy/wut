@@ -1,18 +1,52 @@
 # wut
 
 wut answers questions, recalls commands, and reads your workspace from the
-terminal. It uses Cerebras, Groq, Vercel AI Gateway, or an optional
+terminal. It uses Cerebras, Groq, Vercel AI Gateway, [OpenCode](#opencode), or an optional
 [Tinfoil local proxy](#tinfoil-local-proxy) and cannot edit files or run commands.
 
 https://github.com/user-attachments/assets/2c1c2660-7630-4688-80a2-8beebeacf2c0
+
+## Build from source
+
+[Blood](blood/) is the default build on Linux with glibc 2.34+ (x86-64 or
+ARM64) and Apple Silicon macOS 15+. The standalone executable shares config,
+credentials and saved sessions with the Rust build. Released v0.0.6 predates
+the Blood and OpenCode changes.
+
+Install [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19),
+Clang 16+ and the libcurl development headers. On Ubuntu 24.04, install
+`clang libcurl4-openssl-dev librsvg2-2`. On macOS, use Xcode Command Line
+Tools and optionally `brew install librsvg` for diagrams.
+
+```sh
+(cd blood && blood pkg fetch)
+make
+./blood/wut --models
+make test      # Blood and offline CLI tests, requires Python 3
+make install   # defaults to ~/.local/bin/wut
+wut --set-key opencode  # skip for OpenCode Go with a credential helper
+wut "how do I find the process on port 3000?"
+```
+
+Blood handles the CLI, model protocol, workspace tools, settings, sessions,
+triage, interactive editing, display and release updates. Native bindings
+provide POSIX operations, libcurl transport and optional librsvg rasterization.
+Mermaid diagrams use Kitty graphics where supported and fall back to source
+text when rendering is unavailable. The Blood workspace reader rejects
+hard-linked files and resolves symlinks within the workspace.
+
+Starting with the next release, the shell installer and npm select Blood on
+the platforms above. Intel Macs, older macOS, older glibc and musl Linux use
+the Rust compatibility build. Use `WUT_RUNTIME=rust sh ./install.sh` to
+explicitly install it from a checkout, or `make rust` to build it with Cargo.
 
 ## Install
 
 Install with Cargo or npm:
 
 ```sh
-cargo install wut            # Rust 1.88 or newer
 npm install --global wut-cli # Node 18 or newer
+cargo install wut            # Rust implementation, Rust 1.88 or newer
 ```
 
 Homebrew installs a prebuilt binary on macOS or Linux:
@@ -22,7 +56,7 @@ brew tap ethanolivertroy/wut https://github.com/ethanolivertroy/wut
 brew install ethanolivertroy/wut/wut
 ```
 
-Or use the shell installer, which can save your Cerebras API key:
+Or use the shell installer, which offers key setup for the default provider on a fresh install.
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/ethanolivertroy/wut/main/install.sh | sh
@@ -58,8 +92,12 @@ version, try `~/.cargo/bin/wut --version` and
 new terminal. `wut use v0.0.6` asks a question; it does not switch versions.
 If `type -a wut` shows an alias or shell function, update or remove that override.
 
-Get a key for the provider you want to use:
-[Cerebras](https://cloud.cerebras.ai/), [Groq](https://console.groq.com/keys), or
+New source builds default to **DeepSeek V4.1 Flash 1214 Fast** through
+[OpenCode Console](#opencode). Run `wut --set-key opencode`, set
+`OPENCODE_API_KEY`, or [use OpenCode Go with 1Password](#opencode-go-with-1password).
+Published v0.0.6 still defaults to Cerebras.
+
+Other options include [Cerebras](https://cloud.cerebras.ai/), [Groq](https://console.groq.com/keys), or
 [Vercel AI Gateway](https://vercel.com/ai-gateway). Save it with one of these
 commands:
 
@@ -74,7 +112,7 @@ itself in the command. Run `wut --set-key` to choose a provider, or select
 **API key** in `wut --settings` to set the current model's provider key.
 
 You need only the key for your selected provider. Cargo, npm, and Homebrew do
-not save a key automatically. The shell installer can prompt for a Cerebras key.
+not save a key automatically.
 See [Saved credentials](#saved-credentials) for storage details.
 
 To keep your key in the process environment instead, set `CEREBRAS_API_KEY`,
@@ -101,7 +139,7 @@ when each block is complete.
 
 ### Choose a model
 
-Choose a default model in `wut --settings`, or pass a model ID with your question:
+Change the default in `wut --settings`, or pass a model ID with your question.
 
 ```sh
 wut --models
@@ -158,6 +196,47 @@ shapes and labels but blocks diagram references to local files and embedded
 images.
 
 ## Optional integrations
+
+### OpenCode
+
+Create an [OpenCode Console API key](https://opencode.ai/docs/console/models/).
+Use the hidden prompt or set `OPENCODE_API_KEY` in your environment.
+
+```sh
+wut --set-key opencode
+wut -m opencode:deepseek-v4.1-flash-fast "explain git worktree in one sentence"
+wut --benchmark -m opencode:deepseek-v4.1-flash-fast
+```
+
+If you already have a saved model, choose **DeepSeek V4.1 Flash 1214 Fast**
+in `wut --settings` to switch. OpenCode also offers `opencode:deepseek-v4.1-flash-ultra-fast` and
+`opencode:deepseek-v4.1-flash`. These use Console's OpenAI-compatible chat
+endpoint. wut leaves reasoning controls to OpenCode. The benchmark sends
+three inference requests that can incur usage charges.
+
+#### OpenCode Go with 1Password
+
+For [OpenCode Go](https://opencode.ai/docs/console/go/), wut can read the key
+on demand from a private executable at `~/.local/libexec/wut-opencode-go`.
+For example, with the 1Password CLI signed in, put the following in that file,
+adjusting the absolute path to `op` and the vault reference for your account.
+
+```sh
+#!/bin/sh
+exec /usr/bin/op read --no-newline 'op://Private/OpenCode Go/api key'
+```
+
+Set the helper's mode to `0700`. Keep it and its parent directories under
+your ownership, without symlinks or group or public write access. wut runs
+the helper from your home directory with no arguments, reads one key from
+its stdout, and discards stderr. The helper must exit successfully. wut keeps
+the result in memory for the chat and never writes it to a credential file
+or session. A new invocation reads the current value again.
+
+For `opencode:` models, wut checks `OPENCODE_API_KEY` and the saved Console
+key first. If neither exists, it uses `OPENCODE_GO_API_KEY` or the helper.
+Go credentials use the Go endpoint with a stable conversation ID. A failed
+lookup or rejected Go key ends the request without a paid Console retry.
 
 ### Tinfoil local proxy
 
@@ -234,6 +313,7 @@ Each provider has a separate credential file:
 | Cerebras | `~/.config/wut/credentials` |
 | Groq | `~/.config/wut/groq/credentials` |
 | Vercel AI Gateway | `~/.config/wut/ai-gateway/credentials` |
+| OpenCode (unreleased) | `~/.config/wut/opencode/credentials` |
 | Tinfoil (unreleased) | `~/.config/wut/tinfoil/credentials` |
 
 If you set `XDG_CONFIG_HOME`, wut uses it in place of `~/.config`. Saving writes

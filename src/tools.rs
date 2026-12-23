@@ -133,6 +133,8 @@ const SECRET_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".docker"];
 /// Files that hold credentials, matched case-insensitively.
 const SECRET_FILES: &[&str] = &[
     "credentials",
+    ".op.env",
+    "wut-opencode-go",
     ".netrc",
     ".npmrc",
     ".pypirc",
@@ -706,6 +708,7 @@ pub fn is_denied(path: &Path) -> bool {
         || SECRET_FILES.contains(&name.as_str())
         || name.starts_with(".credentials.")
         || name.starts_with("credentials.tmp.")
+        || name.starts_with(".wut-")
     {
         return true;
     }

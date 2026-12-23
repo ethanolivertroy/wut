@@ -1,0 +1,250 @@
+namespace wut
+
+pub fn quote(s: str) -> str { std.json.encode(s) }
+
+pub fn config_root() -> str needs { std.sys.Env } fails { Problem } {
+    let base = env("XDG_CONFIG_HOME")
+    if !base.is_empty() { return "$base/wut" }
+    let home = env("HOME")
+    if home.is_empty() { fail problem("set HOME or XDG_CONFIG_HOME") }
+    "$home/.config/wut"
+}
+
+pub fn key_path(p: Provider) -> str needs { std.sys.Env } fails { Problem } {
+    let root = config_root()?
+    if p.id == "cerebras" { "$root/credentials" } else { "$root/${p.id}/credentials" }
+}
+
+pub fn valid_key(s: str) -> bool {
+    if s.is_empty() || s.len() > 4096 { return false }
+    for c in s.chars() {
+        if c < 33 || c > 126 { return false }
+    }
+    true
+}
+
+// Keep credentials separate from the serializable config and chat history.
+pub struct Access {
+    key: str
+    go_session: str = ""
+}
+
+priv fn go_key() -> str needs { Native, std.sys.Env } fails { Problem } {
+    let key = env("OPENCODE_GO_API_KEY").trim()
+    if !key.is_empty() { return move key }
+    let bytes = std.bytes.Bytes.zeroed(4099)
+    let n = Native.go_helper(mut bytes.slice_mut(0, 4099))
+    if n == 0 { return "" }
+    if n < 0 { fail problem("OpenCode Go credential helper failed") }
+    let text = std.text.from_utf8_slice(bytes.view_of()[0..n.to_u64()]) ?? ""
+    if !valid_key(text.trim()) { fail problem("invalid OpenCode Go credential") }
+    text.trim()
+}
+
+pub fn auth(p: Provider, session: str) -> Access needs { Native, std.sys.Env } fails { Problem } {
+    let key = env(p.key).trim()
+    if key.is_empty() { key = load(key_path(p)?, 1, 4098)?.trim() }
+    let go = key.is_empty() && p.id == "opencode"
+    if go { key = go_key()? }
+    if key.is_empty() { fail problem("no ${p.name} API key, set ${p.key} or run 'wut --set-key ${p.id}'") }
+    if !valid_key(key) { fail problem("invalid ${p.name} API key") }
+    Access { key: move key, go_session: if go { session.clone() } else { "" } }
+}
+
+pub fn choose(title: str, items: Vec<str>, deletable: bool = false, initial: u64 = 0) -> u64 needs { Native } fails { Problem } {
+    if items.is_empty() || Native.tty(0) == 0 || Native.tty(2) == 0 || Native.raw(1) != 0 {
+        fail problem("a terminal is required")
+    }
+    defer { let _ = Native.raw(0) }
+    let at = std.num.min(items.len()-1, initial)
+    err("\u{1b}[?1049h\u{1b}[?25l")
+    defer { err("\u{1b}[?25h\u{1b}[?1049l") }
+    while true {
+        let screen = "\u{1b}[H\u{1b}[2J\u{1b}[1m$title\u{1b}[0m\n\n"
+        let first = if at > 7 { at - 7 } else { 0 }
+        let last = std.num.min(items.len(), first + 12)
+        for i in first..last {
+            let item = clean(items[i]).replace("\n", " ").replace("\t", " ")
+            if i == at { screen.push("\u{1b}[36;1m› $item\u{1b}[0m\n") }
+            else { screen.push("  $item\n") }
+        }
+        screen.push("\n↑ ↓  ${at + 1}/${items.len()}   Enter to select   Esc to cancel")
+        err(screen)
+        let b = Native.byte(-1)
+        if b == 13 || b == 10 { err("\n"); return at }
+        if b == 106 { at = (at + 1) % items.len(); continue }
+        if b == 107 { at = (at + items.len() - 1) % items.len(); continue }
+        if b == 100 && deletable { err("\n"); return items.len() + 1 + at }
+        if b == 27 && Native.byte(80) == 91 {
+            let arrow = Native.byte(80)
+            if arrow == 66 { at = (at + 1) % items.len() }
+            if arrow == 65 { at = (at + items.len() - 1) % items.len() }
+        } else if b < 0 || b == 27 || b == 3 || b == 4 || b == 113 {
+            break
+        }
+    }
+    err("\n")
+    items.len()
+}
+
+priv fn hidden(p: Provider) -> str needs { Native } fails { Problem } {
+    if Native.tty(0) == 0 || Native.tty(2) == 0 || Native.raw(1) != 0 { fail problem("key setup requires a terminal") }
+    defer {
+        err("\u{1b}[?2004l\n")
+        let _ = Native.raw(0)
+    }
+    err("\u{1b}[?2004h${p.name} API key (input hidden): ")
+    let buf = Vec.new<u8>()
+    let paste = false
+    let invalid = false
+    while true {
+        let c = Native.byte(-1)
+        if c < 0 || c == 3 || c == 4 { return "" }
+        if c == 27 {
+            if Native.byte(80) != 91 || Native.byte(80) != 50 || Native.byte(80) != 48 { return "" }
+            let code = Native.byte(80)
+            if Native.byte(80) != 126 { return "" }
+            if code == 48 && !paste { paste = true; continue }
+            if code != 49 || !paste { return "" }
+            paste = false
+            if !buf.is_empty() && buf[buf.len()-1] == 10 { let _ = buf.pop() ?? 0 }
+            if !buf.is_empty() && buf[buf.len()-1] == 13 { let _ = buf.pop() ?? 0 }
+            continue
+        }
+        if !paste && (c == 13 || c == 10) { break }
+        if !paste && (c == 127 || c == 8) { let _ = buf.pop() ?? 0; continue }
+        if buf.len() >= 4098 { invalid = true } else { buf.push(c.to_u8()) }
+    }
+    let s = std.text.from_utf8(buf) ?? ""
+    if invalid || !valid_key(s) { fail problem("enter one nonempty API key without whitespace") }
+    move s
+}
+
+pub fn setup(id: str) needs { Native, std.sys.Env } fails { Problem } {
+    let name = id.clone()
+    if name.is_empty() {
+        let choices: Vec<str> = ["cerebras", "groq", "ai-gateway", "tinfoil", "opencode"]
+        let i = choose("Choose a provider", choices)?
+        if i >= choices.len() { return }
+        name = choices[i].clone()
+    }
+    let p = provider(name)?
+    let key = hidden(p)?
+    if key.is_empty() { return }
+    save(key_path(p)?, key, 1)?
+    err("Saved ${p.name} API key with private file permissions.\n")
+    if !env(p.key).is_empty() { err("${p.key} is set and takes precedence\n") }
+}
+
+pub const DEFAULT_MODEL: str = "opencode:deepseek-v4.1-flash-fast"
+
+pub struct Config {
+    model: str = DEFAULT_MODEL
+    reasoning: str = ""
+    color: str = "default"
+    instructions: str = "concise"
+    custom: str = ""
+}
+
+priv fn config_path() -> str needs { std.sys.Env } fails { Problem } {
+    let file = env("WUT_CONFIG")
+    if !file.is_empty() { return move file }
+    "${config_root()?}/config.json"
+}
+
+priv fn custom_text(ins: std.json.Cursor) -> str fails { std.json.Bad, Problem } {
+    let c = ins
+    let .Some(field) = c.next_field()? else { fail problem("invalid instructions") }
+    if !field.key_eq("custom") { fail problem("invalid instructions") }
+    let text = field.value.as_str()?.clone()
+    if c.next_field()?.is_some() { fail problem("invalid instructions") }
+    move text
+}
+
+pub fn config() -> Config needs { Native, std.sys.Env } fails { Problem } {
+    let text = load(config_path()?, 0, 1048576)?
+    if text.is_empty() { return Config {} }
+    let c = std.json.Cursor.new(text)
+    let doc = std.json.Cursor.new(text)
+    if (try doc.skip_value()).is_err() || !doc.at_end() { fail problem("could not parse config") }
+    if (c.u64_or("version", 0) ?? 0) != 4 { fail problem("config version is not supported") }
+    let .Ok(model) = try c.opt_str("model") else { fail problem("invalid config model") }
+    let .Ok(reasoning) = try c.opt_str("reasoning") else { fail problem("invalid config reasoning") }
+    let color = c.str_or("response_color", "") ?? ""
+    if !colors().contains(color) { fail problem("invalid response_color") }
+    let cfg = Config {
+        model: model ?? DEFAULT_MODEL
+        reasoning: reasoning ?? ""
+        color: color.clone()
+    }
+    if (try c.field("instructions")) is .Ok(ins) {
+        if (try ins.as_null()).is_ok() { cfg.instructions = "agent_default" }
+        else if (try ins.as_str()) is .Ok(name) { cfg.instructions = name.clone() }
+        else {
+            cfg.instructions = "agent_default"
+            cfg.custom = custom_text(ins) catch {
+                std.json.Bad { .. } => fail problem("invalid answer instructions")
+                Problem { message } => fail problem(message.clone())
+            }
+        }
+    }
+    if cfg.instructions != "concise" && cfg.instructions != "agent_default" { fail problem("invalid answer instructions") }
+    if cfg.model == "gemma-4-31b" {
+        cfg.model = "gpt-oss-120b"
+        if cfg.reasoning == "none" { cfg.reasoning = "low" }
+    }
+    let _ = select(cfg.model, "")?
+    move cfg
+}
+
+pub fn settings(mut cfg: Config, current: Option<Model> = .None) -> Model needs { Native, std.sys.Env } fails { Problem } {
+    let title = if current.is_some() { "Model and reasoning apply only to this session" } else { "Defaults and answer instructions" }
+    let model = current.clone() ?? select(cfg.model, cfg.reasoning)?
+    let selected: u64 = 0
+    while true {
+        let m = model.clone()
+        let choice = choose(title, ["Model · ${m.name}", "Reasoning · ${m.effort}", "Instructions", "Response background · ${cfg.color}", "API key · ${m.provider}", "Done"], false, selected)?
+        if choice >= 5 { return move model }
+        selected = choice
+        if choice == 4 { setup(m.provider)?; continue }
+        let items = Vec.new<str>()
+        if choice == 0 {
+            for item in models() { items.push(item.name.clone()) }
+        } else if choice == 1 {
+            items = m.levels.split(" ")
+            items.push("auto")
+        } else if choice == 3 {
+            items = colors()
+        } else {
+            items = ["concise", "agent_default", "custom"]
+        }
+        let active = if choice == 0 { m.name.clone() } else if choice == 1 { m.effort.clone() } else if choice == 3 { cfg.color.clone() } else if !cfg.custom.is_empty() { "custom" } else { cfg.instructions.clone() }
+        let initial: u64 = 0
+        for j in 0..items.len() { if items[j] == active { initial = j } }
+        let i = choose("Choose a value", items, false, initial)?
+        if i == items.len() { continue }
+        if choice == 0 { model = models()[i].clone() }
+        if choice == 1 { model.effort = items[i].clone() }
+        if choice < 2 {
+            if current.is_some() { continue }
+            cfg.model = model.id.clone()
+            cfg.reasoning = model.effort.clone()
+        }
+        if choice == 3 { cfg.color = items[i].clone() }
+        if choice == 2 {
+            if items[i] == "custom" {
+                let .Some(line) = edit("Custom instructions: ", cfg.custom, false)? else { continue }
+                if line.is_empty() { continue }
+                cfg.custom = move line
+            } else {
+                cfg.custom = ""
+                cfg.instructions = items[i].clone()
+            }
+        }
+        let instructions = if cfg.custom.is_empty() { quote(cfg.instructions) } else { "{\"custom\":${quote(cfg.custom)}}" }
+        let data = "{\"version\":4,\"model\":${quote(cfg.model)},\"reasoning\":${quote(select(cfg.model, cfg.reasoning)?.effort)},\"response_color\":${quote(cfg.color)},\"instructions\":$instructions}"
+        if data.len() > 1048576 { fail problem("config exceeds 1048576 bytes") }
+        save(config_path()?, data, 0)?
+    }
+    move model
+}
