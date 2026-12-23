@@ -17,6 +17,7 @@ pub const HELP: &str = concat!(
     "  wut --upgrade\n",
     "\n",
     "With no question, wut starts an interactive session.\n",
+    "New chats default to opencode:deepseek-v4.1-flash-fast.\n",
     "\n",
     "Options:\n",
     "  -c, --continue      Continue the latest session here\n",

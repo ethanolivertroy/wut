@@ -608,8 +608,7 @@ fn record_turn(
     persist_turn(
         saved,
         || {
-            let provider = cerebras::find_model(cerebras::resolve_model(settings.model.as_deref()))
-                .map_or(cerebras::Provider::Cerebras, |model| model.provider);
+            let provider = cerebras::provider_for_model(settings.model.as_deref());
             state::Session::new(provider.id(), new_session_id(), cwd)
         },
         state::Turn {
@@ -862,6 +861,7 @@ mod tests {
     #[test]
     fn model_override_uses_its_own_effort_without_changing_saved_defaults() {
         let mut config = crate::config::Config::default();
+        config.set_model(Some("gpt-oss-120b".to_owned()));
         config.set_reasoning(Some("high".to_owned()));
         let settings = super::Settings::resolve(&config, None)
             .with_overrides(Some("groq:openai/gpt-oss-20b"), None)

@@ -46,7 +46,10 @@ fn defaults_menu(config: &mut Config) -> Result<()> {
             ),
             Item::new("Instructions", instructions_name(config)),
             Item::new("Response background", config.response_color().name()),
-            Item::new("API key", provider_for_model(config.model()).name()),
+            Item::new(
+                "API key",
+                cerebras::provider_for_model(config.model()).name(),
+            ),
             Item::new("Done", "Exit settings"),
         ];
         match select::choose(
@@ -85,7 +88,7 @@ fn session_menu(settings: &mut crate::Settings, config: &mut Config) -> Result<(
             Item::new("Response background", config.response_color().name()),
             Item::new(
                 "API key",
-                provider_for_model(settings.model.as_deref()).name(),
+                cerebras::provider_for_model(settings.model.as_deref()).name(),
             ),
             Item::new("Done", "Return to your session"),
         ];
@@ -111,16 +114,11 @@ fn session_menu(settings: &mut crate::Settings, config: &mut Config) -> Result<(
     }
 }
 
-fn provider_for_model(model: Option<&str>) -> cerebras::Provider {
-    cerebras::find_model(cerebras::resolve_model(model))
-        .map_or(cerebras::Provider::Cerebras, |model| model.provider)
-}
-
 fn set_api_key(model: Option<&str>, screen: &mut Option<select::Screen>) -> Result<()> {
     // Hidden credential input owns the normal terminal, so restore cooked
     // mode and leave the alternate screen before handing it control.
     drop(screen.take());
-    let result = crate::credentials::run(Some(provider_for_model(model)));
+    let result = crate::credentials::run(Some(cerebras::provider_for_model(model)));
     *screen = Some(select::Screen::enter()?);
     if let Err(error) = result {
         show_message("API key", error.message())?;
@@ -252,13 +250,14 @@ fn select_model(settings: &mut impl EditableSettings) -> Result<()> {
         .iter()
         .map(|model| Item::new(model.name, model.description))
         .collect();
-    let selected = settings
-        .model()
-        .and_then(|current| models.iter().position(|model| model.id == current))
+    let current = cerebras::resolve_model(settings.model());
+    let selected = models
+        .iter()
+        .position(|model| model.id == current)
         .unwrap_or(0);
     let Choice::Selected(index) = select::choose(
         "Model",
-        "Cerebras, Groq, Vercel AI Gateway, and Tinfoil",
+        "OpenCode, Cerebras, Groq, Vercel AI Gateway, and Tinfoil",
         &items,
         selected,
     )?
@@ -267,7 +266,7 @@ fn select_model(settings: &mut impl EditableSettings) -> Result<()> {
     };
     let model = &models[index];
     let entering_gateway = model.provider == cerebras::Provider::AiGateway
-        && provider_for_model(settings.model()) != model.provider;
+        && cerebras::provider_for_model(settings.model()) != model.provider;
     settings.set_model(Some(model.id.to_owned()));
     if entering_gateway || !supports_reasoning(model, settings.reasoning()) {
         settings.set_reasoning(model.default_reasoning.map(str::to_owned));
@@ -386,23 +385,23 @@ fn show_message(title: &str, message: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{provider_for_model, reasoning_options, supports_reasoning};
+    use super::{reasoning_options, supports_reasoning};
     use crate::cerebras::{self, Provider};
     use crate::triage::AUTO_REASONING;
 
     #[test]
     fn key_entry_uses_the_selected_models_provider() {
-        assert_eq!(provider_for_model(None), Provider::Cerebras);
+        assert_eq!(cerebras::provider_for_model(None), Provider::OpenCode);
         assert_eq!(
-            provider_for_model(Some("tinfoil:gpt-oss-120b")),
+            cerebras::provider_for_model(Some("tinfoil:gpt-oss-120b")),
             Provider::Tinfoil
         );
         assert_eq!(
-            provider_for_model(Some("groq:openai/gpt-oss-20b")),
+            cerebras::provider_for_model(Some("groq:openai/gpt-oss-20b")),
             Provider::Groq
         );
         assert_eq!(
-            provider_for_model(Some("deepseek/deepseek-v4.1-flash-1017-fast")),
+            cerebras::provider_for_model(Some("deepseek/deepseek-v4.1-flash-1017-fast")),
             Provider::AiGateway
         );
     }

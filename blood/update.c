@@ -17,7 +17,7 @@
 #endif
 
 // Embed the same checksum-verifying installer that is used for shell installs.
-// An absolute assembly symbol avoids dependence on the process working directory.
+// The embedded script checks the new executable for OpenCode support during key setup.
 #ifdef __APPLE__
 #define START "_wut_installer"
 #else

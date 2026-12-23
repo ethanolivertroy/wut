@@ -4,7 +4,8 @@
 
 - Build wut with Blood by default on glibc Linux and Apple Silicon macOS 15+.
   Keep Rust compatibility builds and share credentials, settings and sessions.
-- Add OpenCode Console with DeepSeek V4.1 Flash 1214 Fast and separate key setup.
+- Default new chats to DeepSeek V4.1 Flash 1214 Fast through OpenCode Console.
+  Set up a key with `wut --set-key opencode`. Saved model choices still apply.
 - Add optional Tinfoil models through the official local proxy, separate hidden
   key setup and credentials, and loopback-only requests with custom port support.
 - Document how to upgrade an older binary when `--set-key` is unavailable and

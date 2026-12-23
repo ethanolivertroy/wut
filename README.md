@@ -25,7 +25,7 @@ make
 make test      # Blood and offline CLI tests, requires Python 3
 make install   # defaults to ~/.local/bin/wut
 wut --set-key opencode
-wut -m opencode:deepseek-v4.1-flash-fast "how do I find the process on port 3000?"
+wut "how do I find the process on port 3000?"
 ```
 
 Blood handles the CLI, model protocol, workspace tools, settings, sessions,
@@ -56,7 +56,7 @@ brew tap ethanolivertroy/wut https://github.com/ethanolivertroy/wut
 brew install ethanolivertroy/wut/wut
 ```
 
-Or use the shell installer, which can save your Cerebras API key:
+Or use the shell installer, which offers key setup for the default provider on a fresh install.
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/ethanolivertroy/wut/main/install.sh | sh
@@ -92,8 +92,11 @@ version, try `~/.cargo/bin/wut --version` and
 new terminal. `wut use v0.0.6` asks a question; it does not switch versions.
 If `type -a wut` shows an alias or shell function, update or remove that override.
 
-Get a key for the provider you want to use:
-[Cerebras](https://cloud.cerebras.ai/), [Groq](https://console.groq.com/keys), or
+New source builds default to **DeepSeek V4.1 Flash 1214 Fast** through
+[OpenCode Console](#opencode). Run `wut --set-key opencode` or set
+`OPENCODE_API_KEY`. Published v0.0.6 still defaults to Cerebras.
+
+Other options include [Cerebras](https://cloud.cerebras.ai/), [Groq](https://console.groq.com/keys), or
 [Vercel AI Gateway](https://vercel.com/ai-gateway). Save it with one of these
 commands:
 
@@ -108,7 +111,7 @@ itself in the command. Run `wut --set-key` to choose a provider, or select
 **API key** in `wut --settings` to set the current model's provider key.
 
 You need only the key for your selected provider. Cargo, npm, and Homebrew do
-not save a key automatically. The shell installer can prompt for a Cerebras key.
+not save a key automatically.
 See [Saved credentials](#saved-credentials) for storage details.
 
 To keep your key in the process environment instead, set `CEREBRAS_API_KEY`,
@@ -135,7 +138,7 @@ when each block is complete.
 
 ### Choose a model
 
-Choose a default model in `wut --settings`, or pass a model ID with your question:
+Change the default in `wut --settings`, or pass a model ID with your question.
 
 ```sh
 wut --models
@@ -204,8 +207,8 @@ wut -m opencode:deepseek-v4.1-flash-fast "explain git worktree in one sentence"
 wut --benchmark -m opencode:deepseek-v4.1-flash-fast
 ```
 
-Choose **DeepSeek V4.1 Flash 1214 Fast** in `wut --settings` to make it your
-default. OpenCode also offers `opencode:deepseek-v4.1-flash-ultra-fast` and
+If you already have a saved model, choose **DeepSeek V4.1 Flash 1214 Fast**
+in `wut --settings` to switch. OpenCode also offers `opencode:deepseek-v4.1-flash-ultra-fast` and
 `opencode:deepseek-v4.1-flash`. These use Console's OpenAI-compatible chat
 endpoint. wut leaves reasoning controls to OpenCode. The benchmark sends
 three inference requests that can incur usage charges.

@@ -13,7 +13,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_STREAM_LINE_BYTES: usize = 1024 * 1024;
 const MAX_STREAM_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TOOL_CALLS: usize = 128;
-const DEFAULT_MODEL: &str = "gpt-oss-120b";
+const DEFAULT_MODEL: &str = "opencode:deepseek-v4.1-flash-fast";
 const ENV_KEY: &str = "CEREBRAS_API_KEY";
 
 pub const MODELS: &[Model] = &[
@@ -256,7 +256,7 @@ pub fn migrate_archived_model(
     let reasoning = reasoning
         .filter(|level| matches!(level.as_str(), "low" | "medium" | "high" | "auto"))
         .unwrap_or_else(|| "low".to_owned());
-    (Some(DEFAULT_MODEL.to_owned()), Some(reasoning))
+    (Some("gpt-oss-120b".to_owned()), Some(reasoning))
 }
 
 pub fn default_model() -> &'static str {
@@ -268,6 +268,12 @@ pub fn resolve_model(id: Option<&str>) -> &'static str {
         .iter()
         .find(|model| Some(model.id) == id)
         .map_or(DEFAULT_MODEL, |model| model.id)
+}
+
+pub fn provider_for_model(model: Option<&str>) -> Provider {
+    find_model(resolve_model(model))
+        .expect("resolved model is in the catalog")
+        .provider
 }
 
 pub fn find_model(id: &str) -> Option<&'static Model> {
@@ -1084,7 +1090,7 @@ mod tests {
         let client = super::Client::for_test(&base).with_timeout(Duration::from_millis(100));
         assert!(
             client
-                .stream(&[], &[], super::DEFAULT_MODEL, None, &mut |_| Ok(()))
+                .stream(&[], &[], "gpt-oss-120b", None, &mut |_| Ok(()))
                 .is_err()
         );
         finished.send(()).unwrap();
@@ -1166,7 +1172,7 @@ mod tests {
         let client = super::Client::for_test(&base_url);
         for _ in 0..2 {
             let outcome = client
-                .stream(&[], &[], super::DEFAULT_MODEL, None, &mut |_| Ok(()))
+                .stream(&[], &[], "gpt-oss-120b", None, &mut |_| Ok(()))
                 .unwrap();
             assert_eq!(outcome.content, "Hi");
         }
@@ -1231,7 +1237,7 @@ mod tests {
         let client = super::Client::for_test(&base_url);
         let mut deltas = String::new();
         let outcome = client
-            .stream(&[], &[], super::DEFAULT_MODEL, None, &mut |delta| {
+            .stream(&[], &[], "gpt-oss-120b", None, &mut |delta| {
                 deltas.push_str(delta);
                 signal.send("delta").unwrap();
                 Ok(())

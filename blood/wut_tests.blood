@@ -73,6 +73,14 @@ test "protected paths stay private" {
     assert clean("abc\u{1b}\u{9b}\r") == "abc"
 }
 
+test "new chats default to OpenCode Flash 1214 Fast" {
+    let chat = Session { agent: "", cwd: "/tmp", harness_session_id: "new", updated_at: 0 }
+    let m = selected(Options {}, Config {}, chat)?
+    assert m.id == "opencode:deepseek-v4.1-flash-fast"
+    assert m.effort == "none"
+    assert selected(Options {}, Config { model: "gpt-oss-120b" }, chat)?.provider == "cerebras"
+}
+
 test "config and history preserve provider selections" {
     let s = Session { agent: "opencode", cwd: "/tmp", harness_session_id: "hello", updated_at: 5,
         settings: .Some(Saved { model: .Some("opencode:deepseek-v4.1-flash-fast"), reasoning: .Some("none") }) }

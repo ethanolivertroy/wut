@@ -21,6 +21,7 @@ Usage:
   wut --upgrade
 
 With no question, wut starts an interactive session.
+New chats default to opencode:deepseek-v4.1-flash-fast.
 
 Options:
   -c, --continue      Continue the latest session here

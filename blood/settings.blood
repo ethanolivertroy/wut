@@ -116,8 +116,10 @@ pub fn setup(id: str) needs { Native, std.sys.Env } fails { Problem } {
     if !env(p.key).is_empty() { err("${p.key} is set and takes precedence\n") }
 }
 
+pub const DEFAULT_MODEL: str = "opencode:deepseek-v4.1-flash-fast"
+
 pub struct Config {
-    model: str = "gpt-oss-120b"
+    model: str = DEFAULT_MODEL
     reasoning: str = ""
     color: str = "default"
     instructions: str = "concise"
@@ -151,7 +153,7 @@ pub fn config() -> Config needs { Native, std.sys.Env } fails { Problem } {
     let color = c.str_or("response_color", "") ?? ""
     if !colors().contains(color) { fail problem("invalid response_color") }
     let cfg = Config {
-        model: model ?? "gpt-oss-120b"
+        model: model ?? DEFAULT_MODEL
         reasoning: reasoning ?? ""
         color: color.clone()
     }

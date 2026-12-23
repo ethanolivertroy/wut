@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #ifdef __APPLE__
 #include <sys/acl.h>
+#include <sys/random.h>
 #endif
 #include <termios.h>
 #include <unistd.h>

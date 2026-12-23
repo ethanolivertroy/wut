@@ -56,8 +56,9 @@ does not save credentials.
 
 The next release selects Blood on Linux with glibc 2.34+ and on Apple Silicon
 macOS 15+. Other supported platforms use the Rust compatibility build.
-Both builds support OpenCode Console. Run `wut --set-key opencode` or set
-`OPENCODE_API_KEY`, then try `wut -m opencode:deepseek-v4.1-flash-fast "list open ports"`.
+New chats in both builds default to DeepSeek V4.1 Flash 1214 Fast through
+OpenCode Console. Saved model selections take precedence. Run
+`wut --set-key opencode` or set `OPENCODE_API_KEY`, then try `wut "list open ports"`.
 
 ## Tinfoil (upcoming)
 

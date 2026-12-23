@@ -379,6 +379,21 @@ class ProviderCliTests(unittest.TestCase):
             self.assertIn(key, result.stderr)
             self.assertNotIn("fake-tinfoil-secret", result.stdout + result.stderr)
 
+    def test_new_chat_defaults_to_opencode_unless_a_model_is_selected(self):
+        self.assertIn("opencode:deepseek-v4.1-flash-fast", self.run_cli("--help").stdout)
+        for config in (None, {}, {"model": "gpt-oss-120b"}, {"model": "gemma-4-31b"}):
+            with self.subTest(config=config):
+                if config is not None:
+                    path = Path(self.temporary.name) / "config.json"
+                    path.write_text(json.dumps({"version": 4, "response_color": "default", **config}))
+                    self.environment["WUT_CONFIG"] = str(path)
+                result = self.run_cli("hello")
+                self.assertEqual(result.returncode, 1)
+                expected = "cerebras" if config else "opencode"
+                self.assertIn("--set-key " + expected, result.stderr)
+                override = self.run_cli("-m", "groq:openai/gpt-oss-20b", "hello")
+                self.assertIn("--set-key groq", override.stderr)
+
     def test_opencode_uses_only_its_own_credentials(self):
         for name in ("AI_GATEWAY", "CEREBRAS", "GROQ", "TINFOIL"):
             self.environment[name + "_API_KEY"] = "fake-other-key"
